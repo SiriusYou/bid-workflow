@@ -1,0 +1,45 @@
+# 首批模板变量清单（类型/示例）
+
+company:
+  name: {type: string, example: 某某科技有限公司}
+  short: {type: string, example: 某某科技}
+  logo: {type: path, example: assets/logo.png}
+  address: {type: string}
+  profile: {type: text}
+  licenses: {type: list, item: {name: string, id: string, issueDate: date}}
+  certifications: {type: list, item: {name: string, level: string}}
+  cases: {type: list, item: {name: string, industry: string, amount: number, period: string, contact: string}}
+
+project:
+  title: {type: string}
+  id: {type: string}
+  buyer: {type: string}
+  budget: {type: currency}
+  deadline: {type: datetime}
+  location: {type: string}
+
+solution:
+  summary: {type: text}
+  context: {type: text}
+  objectives: {type: list, item: string}
+  architecture: {type: text}
+  diagram: {type: path}
+  components: {type: list, item: {name: string, desc: string}}
+  milestones: {type: list, item: {no: int, name: string, start: date, end: date, owner: string}}
+  sla: {type: list, item: {metric: string, target: string, response: string, fix: string}}
+  security: {type: text}
+
+team:
+  org: {type: path}
+  members: {type: list, item: {name: string, role: string, certs: string, resume: text}}
+
+commercial:
+  summary: {type: text}
+  terms: {type: list, item: {clause: string, response: string}}
+  deviations: {type: list, item: {clause: string, reason: string, alternative: string}}
+
+meta:
+  version: {type: string, example: v0.1}
+  date: {type: date}
+  generatedAt: {type: datetime}
+  watermark: {type: string, example: 内部机密}

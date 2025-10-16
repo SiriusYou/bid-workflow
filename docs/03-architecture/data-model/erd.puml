@@ -1,0 +1,30 @@
+@startuml
+entity Tender {
+  id PK
+  source
+  title
+  budget_estimate
+  deadline
+  status
+}
+entity Requirement {
+  id PK
+  tender_id FK
+  type (qualification/technical/commercial)
+  score_point
+}
+entity Decision { id PK, tender_id FK, verdict, score, risks }
+entity Budget { id PK, tender_id FK, version, total, margin }
+entity Document { id PK, tender_id FK, type, path, version }
+entity Submission { id PK, tender_id FK, channel, receipt_no, status }
+entity AuditLog { id PK, actor, action, target, at }
+entity CalendarEvent { id PK, tender_id FK, type, due_at }
+
+Tender ||--o{ Requirement
+Tender ||--o{ Decision
+Tender ||--o{ Budget
+Tender ||--o{ Document
+Tender ||--o{ Submission
+Tender ||--o{ CalendarEvent
+@enduml
+

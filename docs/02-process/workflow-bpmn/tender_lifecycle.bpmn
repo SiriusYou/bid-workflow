@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Defs" targetNamespace="http://example.com/bid">
+  <process id="tender_lifecycle" name="Tender Lifecycle" isExecutable="false">
+    <startEvent id="start" name="筛查"/>
+    <sequenceFlow id="f1" sourceRef="start" targetRef="task_screen"/>
+    <task id="task_screen" name="筛查与订阅"/>
+    <sequenceFlow id="f2" sourceRef="task_screen" targetRef="task_register"/>
+    <task id="task_register" name="报名购标"/>
+    <sequenceFlow id="f3" sourceRef="task_register" targetRef="task_prepare"/>
+    <task id="task_prepare" name="准备与清单"/>
+    <sequenceFlow id="f4" sourceRef="task_prepare" targetRef="task_decide"/>
+    <task id="task_decide" name="成本分析会"/>
+    <exclusiveGateway id="gw_go" name="是否投标"/>
+    <sequenceFlow id="f5" sourceRef="task_decide" targetRef="gw_go"/>
+    <task id="task_docs" name="制作投标文件与预算"/>
+    <sequenceFlow id="f6" sourceRef="gw_go" targetRef="task_docs"/>
+    <task id="task_bond" name="缴纳保证金"/>
+    <sequenceFlow id="f7" sourceRef="task_docs" targetRef="task_bond"/>
+    <task id="task_review" name="各部门审核"/>
+    <sequenceFlow id="f8" sourceRef="task_bond" targetRef="task_review"/>
+    <task id="task_submit" name="上传/打印投标"/>
+    <sequenceFlow id="f9" sourceRef="task_review" targetRef="task_submit"/>
+    <task id="task_open" name="开标与归档"/>
+    <sequenceFlow id="f10" sourceRef="task_submit" targetRef="task_open"/>
+    <endEvent id="end" name="结束"/>
+    <sequenceFlow id="f11" sourceRef="task_open" targetRef="end"/>
+  </process>
+</definitions>
+

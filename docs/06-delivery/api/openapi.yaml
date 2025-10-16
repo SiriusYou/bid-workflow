@@ -1,0 +1,32 @@
+openapi: 3.0.3
+info:
+  title: Bid Workflow API (MVP)
+  version: 0.1.0
+servers:
+  - url: https://api.example.com
+paths:
+  /tenders:
+    get:
+      summary: List tenders
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Create tender
+      responses:
+        '201': { description: Created }
+  /tenders/{id}:
+    get:
+      summary: Get tender
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+  /documents:
+    post:
+      summary: Generate document from template
+      responses:
+        '202': { description: Accepted }
+

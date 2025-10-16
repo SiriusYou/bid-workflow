@@ -1,0 +1,1408 @@
+openapi: 3.0.3
+info:
+  title: Intelligent Bid Workflow Hub API
+  version: 1.0.0
+  description: |
+    REST API for the Intelligent Bid Workflow Hub system.
+
+    **Base URL**: `https://api.bidworkflow.example.com/v1`
+
+    **Authentication**: Bearer token (JWT) required for all endpoints except `/auth/login`.
+
+    **Rate Limiting**: 100 requests/minute per user, 1000 requests/minute per organization.
+
+    **Compliance**: All actions logged to audit_log per FR-034.
+
+servers:
+  - url: https://api.bidworkflow.example.com/v1
+    description: Production server
+  - url: https://staging-api.bidworkflow.example.com/v1
+    description: Staging server
+  - url: http://localhost:8000/v1
+    description: Local development server
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Opportunities
+    description: Tender opportunity discovery and subscription (FR-001 to FR-007)
+  - name: Subscriptions
+    description: User subscription management for opportunity alerts
+  - name: Bid Projects
+    description: Bid project lifecycle management (FR-008 to FR-014)
+  - name: Documents
+    description: Document template management and generation (FR-015 to FR-022)
+  - name: Reviews
+    description: Parallel review workflows and approval gates (FR-023 to FR-032)
+  - name: Notifications
+    description: Notification inbox and preferences
+  - name: Audit
+    description: Audit log access for compliance
+
+paths:
+  # ==================== OPPORTUNITIES ====================
+
+  /opportunities:
+    get:
+      tags: [Opportunities]
+      summary: List opportunities with filtering (FR-007)
+      operationId: listOpportunities
+      parameters:
+        - name: search
+          in: query
+          description: Full-text search on title and agency
+          schema:
+            type: string
+        - name: source_platform
+          in: query
+          description: Filter by source platform
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg]
+        - name: status
+          in: query
+          description: Filter by opportunity status
+          schema:
+            type: string
+            enum: [active, inactive, converted]
+            default: active
+        - name: budget_min
+          in: query
+          description: Minimum budget filter
+          schema:
+            type: number
+            format: double
+        - name: budget_max
+          in: query
+          description: Maximum budget filter
+          schema:
+            type: number
+            format: double
+        - name: publication_date_start
+          in: query
+          description: Filter by publication date start (ISO 8601)
+          schema:
+            type: string
+            format: date-time
+        - name: publication_date_end
+          in: query
+          description: Filter by publication date end (ISO 8601)
+          schema:
+            type: string
+            format: date-time
+        - name: sort_by
+          in: query
+          description: Sort field
+          schema:
+            type: string
+            enum: [publication_date, match_score, deadline, budget_max]
+            default: publication_date
+        - name: sort_order
+          in: query
+          description: Sort direction
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: limit
+          in: query
+          description: Page size (max 100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Pagination offset
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Opportunity'
+                  meta:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /opportunities/{opportunity_id}:
+    get:
+      tags: [Opportunities]
+      summary: Get opportunity details
+      operationId: getOpportunity
+      parameters:
+        - $ref: '#/components/parameters/OpportunityId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Opportunity'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /opportunities/{opportunity_id}/convert:
+    post:
+      tags: [Opportunities]
+      summary: Convert opportunity to bid project (FR-006)
+      operationId: convertOpportunityToProject
+      parameters:
+        - $ref: '#/components/parameters/OpportunityId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assigned_bid_manager_id:
+                  type: string
+                  format: uuid
+                  description: Bid manager to assign (defaults to current user)
+                team_member_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: Initial team members
+      responses:
+        '201':
+          description: Bid project created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BidProject'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== SUBSCRIPTIONS ====================
+
+  /subscriptions:
+    get:
+      tags: [Subscriptions]
+      summary: List user subscriptions (FR-003)
+      operationId: listSubscriptions
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Subscription'
+    post:
+      tags: [Subscriptions]
+      summary: Create subscription (FR-003)
+      operationId: createSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCreateRequest'
+      responses:
+        '201':
+          description: Subscription created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /subscriptions/{subscription_id}:
+    get:
+      tags: [Subscriptions]
+      summary: Get subscription details
+      operationId: getSubscription
+      parameters:
+        - $ref: '#/components/parameters/SubscriptionId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      tags: [Subscriptions]
+      summary: Update subscription
+      operationId: updateSubscription
+      parameters:
+        - $ref: '#/components/parameters/SubscriptionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionUpdateRequest'
+      responses:
+        '200':
+          description: Subscription updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+    delete:
+      tags: [Subscriptions]
+      summary: Delete subscription
+      operationId: deleteSubscription
+      parameters:
+        - $ref: '#/components/parameters/SubscriptionId'
+      responses:
+        '204':
+          description: Subscription deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== BID PROJECTS ====================
+
+  /bid-projects:
+    get:
+      tags: [Bid Projects]
+      summary: List bid projects (FR-008)
+      operationId: listBidProjects
+      parameters:
+        - name: status
+          in: query
+          description: Filter by project status
+          schema:
+            type: string
+            enum: [screening, preparation, review, submission_pending, submitted, archived]
+        - name: assigned_to_me
+          in: query
+          description: Only show projects assigned to current user
+          schema:
+            type: boolean
+            default: false
+        - name: deadline_before
+          in: query
+          description: Filter by submission deadline before date (ISO 8601)
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BidProject'
+                  meta:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+
+    post:
+      tags: [Bid Projects]
+      summary: Create bid project manually (not from opportunity)
+      operationId: createBidProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BidProjectCreateRequest'
+      responses:
+        '201':
+          description: Bid project created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BidProject'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /bid-projects/{project_id}:
+    get:
+      tags: [Bid Projects]
+      summary: Get bid project details
+      operationId: getBidProject
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BidProject'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      tags: [Bid Projects]
+      summary: Update bid project (FR-014 status transitions)
+      operationId: updateBidProject
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BidProjectUpdateRequest'
+      responses:
+        '200':
+          description: Bid project updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BidProject'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          description: Invalid state transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /bid-projects/{project_id}/deadlines:
+    post:
+      tags: [Bid Projects]
+      summary: Update or manually set project deadlines (FR-010)
+      operationId: updateProjectDeadlines
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clarification_deadline:
+                  type: string
+                  format: date-time
+                submission_deadline:
+                  type: string
+                  format: date-time
+                bid_opening_date:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: Deadlines updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BidProject'
+
+  # ==================== DOCUMENTS ====================
+
+  /documents/templates:
+    get:
+      tags: [Documents]
+      summary: List document templates (FR-015)
+      operationId: listDocumentTemplates
+      parameters:
+        - name: category
+          in: query
+          description: Filter by template category
+          schema:
+            type: string
+            enum: [proposal, technical, financial, qualification]
+        - name: is_active
+          in: query
+          description: Only show active templates
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DocumentTemplate'
+
+  /documents/templates/{template_id}:
+    get:
+      tags: [Documents]
+      summary: Get template details including variables and modules (FR-016, FR-017)
+      operationId: getDocumentTemplate
+      parameters:
+        - $ref: '#/components/parameters/TemplateId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentTemplate'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /documents/generate:
+    post:
+      tags: [Documents]
+      summary: Generate document from template (FR-018, FR-019)
+      operationId: generateDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - bid_project_id
+                - template_id
+                - variable_values
+                - selected_modules
+              properties:
+                bid_project_id:
+                  type: string
+                  format: uuid
+                template_id:
+                  type: string
+                  format: uuid
+                variable_values:
+                  type: object
+                  additionalProperties: true
+                  description: Key-value pairs for template variables
+                selected_modules:
+                  type: array
+                  items:
+                    type: string
+                  description: IDs of content modules to include
+                file_format:
+                  type: string
+                  enum: [docx, pdf]
+                  default: docx
+      responses:
+        '202':
+          description: Document generation started (async task)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                    description: Background job ID to poll for completion
+                  status:
+                    type: string
+                    enum: [queued, processing]
+                  estimated_completion_time:
+                    type: string
+                    format: date-time
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /documents/{document_id}:
+    get:
+      tags: [Documents]
+      summary: Get generated document metadata
+      operationId: getDocument
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GeneratedDocument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /documents/{document_id}/download:
+    get:
+      tags: [Documents]
+      summary: Download generated document file (FR-022)
+      operationId: downloadDocument
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      responses:
+        '200':
+          description: Document file
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== REVIEWS ====================
+
+  /reviews/tasks:
+    post:
+      tags: [Reviews]
+      summary: Create review tasks for a document (FR-024)
+      operationId: createReviewTasks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - document_id
+                - reviewers
+              properties:
+                document_id:
+                  type: string
+                  format: uuid
+                reviewers:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - reviewer_id
+                      - review_deadline
+                    properties:
+                      reviewer_id:
+                        type: string
+                        format: uuid
+                      review_deadline:
+                        type: string
+                        format: date-time
+                      is_mandatory_gate:
+                        type: boolean
+                        default: false
+                      escalation_recipient_id:
+                        type: string
+                        format: uuid
+                        description: Defaults to reviewer's manager
+      responses:
+        '201':
+          description: Review tasks created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReviewTask'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /reviews/tasks/{task_id}:
+    get:
+      tags: [Reviews]
+      summary: Get review task details
+      operationId: getReviewTask
+      parameters:
+        - $ref: '#/components/parameters/ReviewTaskId'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTask'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      tags: [Reviews]
+      summary: Update review task status (FR-027 approve/reject)
+      operationId: updateReviewTask
+      parameters:
+        - $ref: '#/components/parameters/ReviewTaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - approval_status
+              properties:
+                approval_status:
+                  type: string
+                  enum: [approved, rejected, needs_revision]
+      responses:
+        '200':
+          description: Review task updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewTask'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: Not assigned reviewer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /reviews/comments:
+    post:
+      tags: [Reviews]
+      summary: Add review comment/annotation (FR-025)
+      operationId: createReviewComment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCommentCreateRequest'
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewComment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /reviews/comments/{comment_id}:
+    patch:
+      tags: [Reviews]
+      summary: Resolve review comment
+      operationId: resolveReviewComment
+      parameters:
+        - $ref: '#/components/parameters/CommentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - is_resolved
+              properties:
+                is_resolved:
+                  type: boolean
+      responses:
+        '200':
+          description: Comment updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewComment'
+
+  # ==================== AUDIT ====================
+
+  /audit-log:
+    get:
+      tags: [Audit]
+      summary: Query audit log (FR-030, FR-034)
+      operationId: getAuditLog
+      parameters:
+        - name: target_entity_type
+          in: query
+          schema:
+            type: string
+            enum: [opportunity, bid_project, document, review_task, subscription]
+        - name: target_entity_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: actor_user_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: action_type
+          in: query
+          schema:
+            type: string
+        - name: start_date
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: end_date
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLogEntry'
+                  meta:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+
+# ==================== COMPONENTS ====================
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    OpportunityId:
+      name: opportunity_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    SubscriptionId:
+      name: subscription_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    TemplateId:
+      name: template_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    DocumentId:
+      name: document_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    ReviewTaskId:
+      name: task_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    CommentId:
+      name: comment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Opportunity:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        source_platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg]
+        tender_title:
+          type: string
+        publishing_agency:
+          type: string
+        budget_min:
+          type: number
+          format: double
+          nullable: true
+        budget_max:
+          type: number
+          format: double
+          nullable: true
+        budget_currency:
+          type: string
+          default: CNY
+        publication_date:
+          type: string
+          format: date-time
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+        opportunity_url:
+          type: string
+          format: uri
+        match_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+        status:
+          type: string
+          enum: [active, inactive, converted]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Subscription:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_user_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        keywords:
+          type: array
+          items:
+            type: string
+        regions:
+          type: array
+          items:
+            type: string
+        budget_min:
+          type: number
+          format: double
+          nullable: true
+        budget_max:
+          type: number
+          format: double
+          nullable: true
+        tender_categories:
+          type: array
+          items:
+            type: string
+          nullable: true
+        notification_preferences:
+          type: object
+          properties:
+            mode:
+              type: string
+              enum: [realtime, digest, both]
+              default: both
+            digest_time:
+              type: string
+              format: time
+              default: "08:00"
+            channels:
+              type: array
+              items:
+                type: string
+                enum: [email, im, inbox]
+              default: [email]
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    SubscriptionCreateRequest:
+      type: object
+      required:
+        - name
+        - keywords
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        keywords:
+          type: array
+          items:
+            type: string
+          minItems: 1
+        regions:
+          type: array
+          items:
+            type: string
+        budget_min:
+          type: number
+          format: double
+        budget_max:
+          type: number
+          format: double
+        tender_categories:
+          type: array
+          items:
+            type: string
+        notification_preferences:
+          type: object
+
+    SubscriptionUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        keywords:
+          type: array
+          items:
+            type: string
+        regions:
+          type: array
+          items:
+            type: string
+        budget_min:
+          type: number
+          format: double
+        budget_max:
+          type: number
+          format: double
+        tender_categories:
+          type: array
+          items:
+            type: string
+        notification_preferences:
+          type: object
+        is_active:
+          type: boolean
+
+    BidProject:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        opportunity_id:
+          type: string
+          format: uuid
+          nullable: true
+        project_title:
+          type: string
+        tender_source_url:
+          type: string
+          format: uri
+        budget:
+          type: number
+          format: double
+          nullable: true
+        budget_currency:
+          type: string
+          default: CNY
+        clarification_deadline:
+          type: string
+          format: date-time
+          nullable: true
+        submission_deadline:
+          type: string
+          format: date-time
+        bid_opening_date:
+          type: string
+          format: date-time
+          nullable: true
+        status:
+          type: string
+          enum: [screening, preparation, review, submission_pending, submitted, archived]
+        assigned_bid_manager_id:
+          type: string
+          format: uuid
+        team_member_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    BidProjectCreateRequest:
+      type: object
+      required:
+        - project_title
+        - submission_deadline
+      properties:
+        project_title:
+          type: string
+        tender_source_url:
+          type: string
+          format: uri
+        budget:
+          type: number
+          format: double
+        clarification_deadline:
+          type: string
+          format: date-time
+        submission_deadline:
+          type: string
+          format: date-time
+        bid_opening_date:
+          type: string
+          format: date-time
+        assigned_bid_manager_id:
+          type: string
+          format: uuid
+        team_member_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+    BidProjectUpdateRequest:
+      type: object
+      properties:
+        project_title:
+          type: string
+        budget:
+          type: number
+          format: double
+        status:
+          type: string
+          enum: [screening, preparation, review, submission_pending, submitted, archived]
+        team_member_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+
+    DocumentTemplate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        category:
+          type: string
+          enum: [proposal, technical, financial, qualification]
+        description:
+          type: string
+          nullable: true
+        defined_variables:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              type:
+                type: string
+                enum: [string, number, date, boolean]
+              default_value:
+                nullable: true
+              required:
+                type: boolean
+        content_modules:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              description:
+                type: string
+              is_default:
+                type: boolean
+        version:
+          type: integer
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    GeneratedDocument:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        bid_project_id:
+          type: string
+          format: uuid
+        template_id:
+          type: string
+          format: uuid
+        generated_by_user_id:
+          type: string
+          format: uuid
+        generation_timestamp:
+          type: string
+          format: date-time
+        file_format:
+          type: string
+          enum: [docx, pdf]
+        file_size_bytes:
+          type: integer
+          format: int64
+        version_number:
+          type: integer
+        review_status:
+          type: string
+          enum: [draft, in_review, approved, rejected]
+        is_current_version:
+          type: boolean
+
+    ReviewTask:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        document_id:
+          type: string
+          format: uuid
+        assigned_reviewer_id:
+          type: string
+          format: uuid
+        assigner_user_id:
+          type: string
+          format: uuid
+        review_deadline:
+          type: string
+          format: date-time
+        assigned_date:
+          type: string
+          format: date-time
+        completed_date:
+          type: string
+          format: date-time
+          nullable: true
+        approval_status:
+          type: string
+          enum: [pending, approved, rejected, needs_revision]
+        is_mandatory_gate:
+          type: boolean
+        escalation_recipient_id:
+          type: string
+          format: uuid
+          nullable: true
+        escalated_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    ReviewComment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        review_task_id:
+          type: string
+          format: uuid
+        commenter_user_id:
+          type: string
+          format: uuid
+        comment_text:
+          type: string
+        document_section_reference:
+          type: object
+          properties:
+            page:
+              type: integer
+              nullable: true
+            paragraph:
+              type: integer
+              nullable: true
+            line:
+              type: integer
+              nullable: true
+            section_title:
+              type: string
+              nullable: true
+        comment_type:
+          type: string
+          enum: [inline, section, general]
+        timestamp:
+          type: string
+          format: date-time
+        is_resolved:
+          type: boolean
+        resolved_by_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    ReviewCommentCreateRequest:
+      type: object
+      required:
+        - review_task_id
+        - comment_text
+      properties:
+        review_task_id:
+          type: string
+          format: uuid
+        comment_text:
+          type: string
+          maxLength: 5000
+        document_section_reference:
+          type: object
+        comment_type:
+          type: string
+          enum: [inline, section, general]
+          default: general
+        yjs_annotation_id:
+          type: string
+          nullable: true
+
+    AuditLogEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        actor_type:
+          type: string
+          enum: [user, system, rpa_worker]
+        action_type:
+          type: string
+        target_entity_type:
+          type: string
+        target_entity_id:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          enum: [success, failure, pending]
+        severity:
+          type: string
+          enum: [info, warning, error, critical]
+        metadata:
+          type: object
+          additionalProperties: true
+
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+        timestamp:
+          type: string
+          format: date-time
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

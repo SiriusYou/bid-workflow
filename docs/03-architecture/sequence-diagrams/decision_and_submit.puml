@@ -1,0 +1,15 @@
+@startuml
+actor Manager
+participant System
+participant RPA
+participant Platform
+
+Manager -> System: 创建决策会
+System -> Manager: 展示门禁评分与风险
+Manager -> System: 提交投/不投
+System -> RPA: 生成并打包投标文件
+RPA -> Platform: 登录/上传/校验
+Platform -> RPA: 回执
+RPA -> System: 回填回执并归档
+@enduml
+
