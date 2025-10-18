@@ -1,0 +1,310 @@
+openapi: 3.1.0
+info:
+  title: Platform Health Monitoring API
+  version: 1.0.0
+  description: |
+    API for platform health status, metrics, and administrative controls.
+
+    **Service Boundary**: Opportunity Management (Service 1)
+    **Authentication**: Bearer token (JWT) required
+    **RBAC**: Viewer role for read endpoints, Admin role for write endpoints
+
+servers:
+  - url: https://api.bid-workflow.example.com/v1
+    description: Production
+  - url: http://localhost:8000/v1
+    description: Local development
+
+paths:
+  /platforms:
+    get:
+      operationId: listPlatforms
+      summary: List all platform health statuses
+      description: |
+        Returns current health status for all 4 platforms with combined metrics (FR-029).
+
+        **Metrics**: Response time, extraction success rate, HTML structure validation
+        **Status Aggregation**: Worst of 3 metrics (conservative approach)
+      tags:
+        - Platforms
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Platform health statuses
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlatformHealth'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /platforms/{platform}/health:
+    get:
+      operationId: getPlatformHealth
+      summary: Retrieve detailed platform health metrics
+      description: Returns detailed health metrics and historical trends (FR-036)
+      tags:
+        - Platforms
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: platform
+          in: path
+          description: Platform identifier
+          required: true
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        - name: hours
+          in: query
+          description: Historical window in hours (max 720 = 30 days)
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 720
+            default: 24
+      responses:
+        '200':
+          description: Platform health details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformHealthDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /platforms/{platform}/poll-state:
+    get:
+      operationId: getPollState
+      summary: Retrieve platform polling state
+      description: Returns incremental polling timestamps and failure tracking
+      tags:
+        - Platforms
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: platform
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+      responses:
+        '200':
+          description: Platform poll state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformPollState'
+
+    post:
+      operationId: resetPollState
+      summary: Manually reset platform polling state
+      description: |
+        Triggers full-scan on next poll by resetting last_new_opportunity_timestamp to NULL.
+
+        **RBAC**: Admin role required
+        **Use Case**: Platform schema changes, adapter updates, data integrity recovery
+      tags:
+        - Platforms
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: platform
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+      responses:
+        '200':
+          description: Poll state reset successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Poll state reset for ccgp_central. Next poll will perform full scan."
+                  poll_state:
+                    $ref: '#/components/schemas/PlatformPollState'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    PlatformHealth:
+      type: object
+      required: [platform, health_status, response_time_ms, extraction_success_rate, html_validation_status, last_poll_at]
+      properties:
+        platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        health_status:
+          type: string
+          enum: [healthy, degraded, failing]
+          description: |
+            Combined metric status (FR-029):
+            - healthy: response_time <3s, success_rate ≥90%, HTML valid
+            - degraded: response_time 3-10s, success_rate 50-89%, HTML partial
+            - failing: response_time >10s, success_rate <50%, HTML invalid
+        response_time_ms:
+          type: integer
+          description: Last poll HTTP response time in milliseconds
+          example: 1250
+        extraction_success_rate:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          description: Recent extraction success rate
+          example: 0.92
+        html_validation_status:
+          type: string
+          enum: [valid, partial, invalid]
+          description: HTML selector validation result
+        last_poll_at:
+          type: string
+          format: date-time
+          description: Most recent poll attempt timestamp
+        last_poll_status:
+          type: string
+          enum: [success, failure, in_progress]
+        last_poll_error:
+          type: string
+          nullable: true
+          description: Error message from last failed poll
+
+    PlatformHealthDetail:
+      allOf:
+        - $ref: '#/components/schemas/PlatformHealth'
+        - type: object
+          properties:
+            metrics_history:
+              type: array
+              items:
+                $ref: '#/components/schemas/HealthMetricEntry'
+              description: Historical metrics (60-minute intervals per FR-036)
+            poll_count_24h:
+              type: integer
+              description: Number of polls in last 24 hours
+            failure_count_24h:
+              type: integer
+              description: Number of failed polls in last 24 hours (triggers reset at 3 per FR-037)
+            opportunities_discovered_24h:
+              type: integer
+              description: Opportunities discovered in last 24 hours
+
+    HealthMetricEntry:
+      type: object
+      required: [collected_at, response_time_ms, extraction_success_rate, health_status]
+      properties:
+        collected_at:
+          type: string
+          format: date-time
+        response_time_ms:
+          type: integer
+        extraction_success_rate:
+          type: number
+          format: float
+        html_validation_status:
+          type: string
+          enum: [valid, partial, invalid]
+        health_status:
+          type: string
+          enum: [healthy, degraded, failing]
+        opportunities_discovered:
+          type: integer
+          description: Opportunities found in this poll cycle
+
+    PlatformPollState:
+      type: object
+      required: [platform, last_poll_status]
+      properties:
+        platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        last_successful_poll_timestamp:
+          type: string
+          format: date-time
+          nullable: true
+          description: Most recent successful poll completion time
+        last_poll_attempt_timestamp:
+          type: string
+          format: date-time
+          nullable: true
+          description: Most recent poll attempt time (success or failure)
+        last_poll_status:
+          type: string
+          enum: [success, failure, in_progress]
+        last_poll_error:
+          type: string
+          nullable: true
+        last_new_opportunity_timestamp:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            Publication date of most recent opportunity discovered.
+            Drives delta queries (publication_date > this_timestamp).
+            NULL triggers full scan on next poll.
+        poll_count_24h:
+          type: integer
+          description: Rolling count reset daily
+        failure_count_24h:
+          type: integer
+          description: Auto-reset triggers at 3 consecutive failures (FR-037)
+        next_poll_mode:
+          type: string
+          enum: [incremental, full_scan]
+          description: Computed from last_new_opportunity_timestamp (NULL = full_scan)
+
+    ErrorResponse:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Forbidden:
+      description: Insufficient permissions (Admin role required for write operations)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    NotFound:
+      description: Platform not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

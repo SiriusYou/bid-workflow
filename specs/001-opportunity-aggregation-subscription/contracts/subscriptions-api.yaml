@@ -1,0 +1,474 @@
+openapi: 3.1.0
+info:
+  title: Subscription Management API
+  version: 1.0.0
+  description: |
+    API for creating, managing, and analyzing keyword/region-based opportunity subscriptions.
+
+    **Service Boundary**: Opportunity Management (Service 1)
+    **Authentication**: Bearer token (JWT) required
+    **RBAC**: BidManager role required for CRUD operations
+
+servers:
+  - url: https://api.bid-workflow.example.com/v1
+    description: Production
+  - url: http://localhost:8000/v1
+    description: Local development
+
+paths:
+  /subscriptions:
+    get:
+      operationId: listSubscriptions
+      summary: List user's subscriptions
+      description: Returns all subscriptions for authenticated user with match analytics
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: is_active
+          in: query
+          description: Filter by active/inactive status
+          required: false
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: List of subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SubscriptionDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      operationId: createSubscription
+      summary: Create new subscription
+      description: |
+        Creates keyword/region-based subscription with notification preferences.
+
+        **RBAC**: BidManager role required
+        **Limit**: Max 100 active subscriptions per user
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSubscriptionRequest'
+      responses:
+        '201':
+          description: Subscription created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          description: Subscription limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error_code: "SUBSCRIPTION_LIMIT_EXCEEDED"
+                message: "User has reached maximum of 100 active subscriptions"
+
+  /subscriptions/{id}:
+    get:
+      operationId: getSubscription
+      summary: Retrieve subscription by ID
+      description: Returns subscription details with match analytics (FR-033)
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Subscription UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Subscription details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    patch:
+      operationId: updateSubscription
+      summary: Update subscription
+      description: |
+        Updates subscription filters or notification preferences.
+
+        **RBAC**: BidManager role required, must own subscription
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Subscription UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSubscriptionRequest'
+      responses:
+        '200':
+          description: Subscription updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    delete:
+      operationId: deleteSubscription
+      summary: Delete subscription
+      description: |
+        Soft-deletes subscription (sets is_active=false).
+
+        **RBAC**: BidManager role required, must own subscription
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Subscription UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Subscription deleted successfully
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /subscriptions/{id}/analytics:
+    get:
+      operationId: getSubscriptionAnalytics
+      summary: Retrieve subscription match analytics
+      description: |
+        Returns match rate and historical match statistics (FR-033).
+
+        **Match Rate Formula**: matches_7d / opportunities_discovered_7d * 100%
+        **Threshold**: Requires minimum 10 opportunities in window
+      tags:
+        - Subscriptions
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Subscription UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: window
+          in: query
+          description: Analytics time window
+          required: false
+          schema:
+            type: string
+            enum: [daily, weekly, monthly]
+            default: weekly
+      responses:
+        '200':
+          description: Subscription analytics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionAnalytics'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    CreateSubscriptionRequest:
+      type: object
+      required: [keywords, notification_channels]
+      properties:
+        keywords:
+          type: array
+          items:
+            type: string
+            minLength: 2
+            maxLength: 50
+          minItems: 1
+          maxItems: 10
+          description: Keyword filters (AND logic within array)
+          example: ["软件开发", "系统集成"]
+        regions:
+          type: array
+          items:
+            type: string
+          description: Geographic region filters (省/市 level)
+          example: ["上海市", "北京市"]
+        min_budget:
+          type: number
+          format: float
+          minimum: 0
+          nullable: true
+          description: Minimum budget filter (CNY)
+        max_budget:
+          type: number
+          format: float
+          minimum: 0
+          nullable: true
+          description: Maximum budget filter (CNY)
+        notification_channels:
+          $ref: '#/components/schemas/NotificationChannels'
+        notification_frequency:
+          type: string
+          enum: [realtime, daily_digest, weekly_digest]
+          default: realtime
+          description: Delivery frequency (User Story 2)
+
+    UpdateSubscriptionRequest:
+      type: object
+      properties:
+        keywords:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 10
+        regions:
+          type: array
+          items:
+            type: string
+        min_budget:
+          type: number
+          format: float
+        max_budget:
+          type: number
+          format: float
+        notification_channels:
+          $ref: '#/components/schemas/NotificationChannels'
+        notification_frequency:
+          type: string
+          enum: [realtime, daily_digest, weekly_digest]
+        is_active:
+          type: boolean
+          description: Enable/disable subscription
+
+    NotificationChannels:
+      type: object
+      required: [dingtalk, email, calendar]
+      properties:
+        dingtalk:
+          type: boolean
+          description: DingTalk notification (FR-006)
+        email:
+          type: boolean
+          description: Email notification (FR-007)
+        calendar:
+          type: boolean
+          description: Calendar invite (FR-008, with email fallback per FR-032)
+      example:
+        dingtalk: true
+        email: true
+        calendar: false
+
+    SubscriptionDetail:
+      type: object
+      required: [id, user_id, keywords, notification_channels, is_active, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: Subscription owner
+        keywords:
+          type: array
+          items:
+            type: string
+          description: Keyword filters
+        regions:
+          type: array
+          items:
+            type: string
+          nullable: true
+          description: Region filters
+        min_budget:
+          type: number
+          format: float
+          nullable: true
+        max_budget:
+          type: number
+          format: float
+          nullable: true
+        notification_channels:
+          $ref: '#/components/schemas/NotificationChannels'
+        notification_frequency:
+          type: string
+          enum: [realtime, daily_digest, weekly_digest]
+        is_active:
+          type: boolean
+        match_count_7d:
+          type: integer
+          description: Rolling 7-day match count (FR-033)
+        last_match_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Most recent match timestamp
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    SubscriptionAnalytics:
+      type: object
+      required: [subscription_id, window, match_rate, opportunities_in_window, matches_in_window]
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+        window:
+          type: string
+          enum: [daily, weekly, monthly]
+        match_rate:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 100.0
+          nullable: true
+          description: |
+            Match rate percentage (FR-033).
+            NULL if opportunities_in_window < 10 (insufficient sample size)
+          example: 12.5
+        opportunities_in_window:
+          type: integer
+          description: Total opportunities discovered in time window
+          example: 1547
+        matches_in_window:
+          type: integer
+          description: Opportunities matching subscription criteria
+          example: 193
+        match_history:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchHistoryEntry'
+          description: Recent match events (last 10)
+
+    MatchHistoryEntry:
+      type: object
+      required: [opportunity_id, matched_at, notified_at]
+      properties:
+        opportunity_id:
+          type: string
+          format: uuid
+        opportunity_title:
+          type: string
+        matched_at:
+          type: string
+          format: date-time
+        notified_at:
+          type: string
+          format: date-time
+          nullable: true
+        notification_status:
+          type: string
+          enum: [pending, sent, failed]
+
+    ErrorResponse:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Forbidden:
+      description: Insufficient permissions (BidManager role required)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    NotFound:
+      description: Subscription not found or access denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
