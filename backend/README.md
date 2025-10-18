@@ -31,6 +31,8 @@ cp .env.example .env
 # Edit .env with your database credentials and settings
 ```
 
+**Note**: A development .env file is included with placeholder values. For production, generate a new SECRET_KEY and configure real database/Redis credentials.
+
 ### 4. Initialize Database
 
 ```bash
