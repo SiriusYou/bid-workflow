@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..config import settings
 from ..database import engine, close_db
+from ..services.aggregation import start_scheduler, shutdown_scheduler
 from .schemas.base import ErrorResponse, ErrorDetail, HealthCheckResponse
 
 
@@ -37,23 +38,35 @@ async def lifespan(app: FastAPI):
 
     Startup:
     - Verify database connection
+    - Start APScheduler for periodic tasks
     - Initialize Redis connection (future)
-    - Start background tasks (future)
 
     Shutdown:
     - Close database connections
+    - Stop APScheduler
     - Close Redis connections (future)
-    - Stop background tasks (future)
     """
     # Startup
     logger.info("🚀 Starting Bid Workflow API...")
+
+    # Verify database connection
     async with engine.begin() as conn:
         logger.info("✅ Database connection established")
+
+    # Start APScheduler for periodic tasks
+    start_scheduler()
+    logger.info("✅ APScheduler started for periodic tasks")
 
     yield
 
     # Shutdown
     logger.info("🛑 Shutting down Bid Workflow API...")
+
+    # Stop APScheduler
+    shutdown_scheduler(wait=True)
+    logger.info("👋 APScheduler stopped")
+
+    # Close database connections
     await close_db()
     logger.info("👋 Database connections closed")
 
