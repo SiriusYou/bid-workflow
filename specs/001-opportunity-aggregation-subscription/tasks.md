@@ -362,12 +362,17 @@
 - [ ] T124 [P] Add rate limiting to all API endpoints (prevent abuse, FR-028 monitoring)
 - [ ] T125 [P] Add Prometheus metrics export endpoints in `backend/src/api/routes/metrics.py`
 - [ ] T126 [P] Create quickstart validation script in `backend/scripts/validate_quickstart.sh` (run all setup steps from quickstart.md)
-- [ ] T127 [P] Add unit tests for business logic in `backend/tests/unit/` (deduplication, priority scoring, match rate calculation)
+- [ ] T127 [P] Add unit tests for business logic in `backend/tests/unit/`:
+  - test_deduplication.py (md5 composite hash logic per FR-002)
+  - test_priority_scoring.py (FR-030 exponential urgency formula)
+  - test_match_rate.py (FR-033 time-window calculation)
 - [ ] T128 [P] Add E2E Playwright tests for critical user journeys in `frontend/tests/e2e/`
 - [ ] T129 [P] Update API documentation with final endpoint changes in `docs/06-delivery/api/openapi-spec.yaml`
 - [ ] T130 [P] Security hardening: input validation, SQL injection prevention, XSS protection
 - [ ] T131 [P] Code cleanup and refactoring across all services
 - [ ] T132 [P] Performance optimization: query optimization, caching strategies, connection pooling
+- [ ] T133 [P] Implement budget anomaly detector in `backend/src/services/analytics/budget_anomaly.py` (FR-034: flag opportunities outside 2σ from category mean with INFO/WARNING/CRITICAL severity tiers)
+- [ ] T134 [P] Implement ML recommender placeholder in `backend/src/services/ml/recommender.py` (FR-035: confidence threshold ≥0.7 with Suggested/Recommended/Highly Recommended tiers)
 
 ---
 
@@ -515,7 +520,7 @@ Stories complete and integrate independently.
 - Commit after each task or logical group
 - Stop at any checkpoint to validate story independently
 - Avoid: vague tasks, same file conflicts, cross-story dependencies that break independence
-- **Total task count**: 132 tasks
+- **Total task count**: 134 tasks
   - Setup: 6 tasks
   - Foundational: 11 tasks (blocking)
   - User Story 1 (P1): 21 tasks
@@ -526,6 +531,6 @@ Stories complete and integrate independently.
   - User Story 6 (P3): 10 tasks
   - Platform Monitoring: 14 tasks
   - RPA Queue: 7 tasks
-  - Polish: 10 tasks
+  - Polish: 12 tasks
 
 **Parallel opportunities**: ~60% of tasks marked [P] for parallel execution within phases
