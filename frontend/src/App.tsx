@@ -1,37 +1,62 @@
-import { ConfigProvider, Button, Typography, Flex } from 'antd'
-import zhCN from 'antd/locale/zh_CN'
-import './App.css'
+/**
+ * App Component
+ *
+ * Main application entry point with:
+ * - React Router configuration
+ * - Ant Design ConfigProvider (Chinese locale)
+ * - Main layout and route structure
+ * - Protected route handling (future)
+ *
+ * Route Structure:
+ * / → Dashboard
+ * /opportunities → Opportunities list
+ * /subscriptions → Subscriptions management
+ * /platforms → Platform monitoring
+ */
 
-const { Title, Paragraph } = Typography
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { ConfigProvider } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import './App.css';
+
+// Layouts
+import MainLayout from './layouts/MainLayout';
+
+// Pages
+import DashboardPage from './pages/dashboard/DashboardPage';
+import OpportunitiesPage from './pages/opportunities/OpportunitiesPage';
+import SubscriptionsPage from './pages/subscriptions/SubscriptionsPage';
+import PlatformsPage from './pages/platforms/PlatformsPage';
 
 function App() {
   return (
     <ConfigProvider locale={zhCN}>
-      <Flex
-        vertical
-        align="center"
-        justify="center"
-        style={{ minHeight: '100vh', padding: '24px' }}
-      >
-        <Title level={2}>投标全流程管理系统</Title>
-        <Paragraph type="secondary">
-          Bid Workflow Management System - Frontend Running
-        </Paragraph>
-        <Flex gap="middle" wrap="wrap">
-          <Button type="primary" size="large">
-            机会发现
-          </Button>
-          <Button size="large">订阅管理</Button>
-          <Button size="large">平台监控</Button>
-        </Flex>
-        <Paragraph style={{ marginTop: '24px', textAlign: 'center' }}>
-          ✅ React 18 + TypeScript 5 + Ant Design 5
-          <br />
-          ✅ Backend API: <a href="http://localhost:8000/health" target="_blank">http://localhost:8000/health</a>
-        </Paragraph>
-      </Flex>
+      <BrowserRouter>
+        <Routes>
+          {/* Main Layout with Nested Routes */}
+          <Route path="/" element={<MainLayout />}>
+            {/* Default route redirects to dashboard */}
+            <Route index element={<Navigate to="/dashboard" replace />} />
+
+            {/* Dashboard */}
+            <Route path="dashboard" element={<DashboardPage />} />
+
+            {/* Opportunities */}
+            <Route path="opportunities" element={<OpportunitiesPage />} />
+
+            {/* Subscriptions */}
+            <Route path="subscriptions" element={<SubscriptionsPage />} />
+
+            {/* Platforms */}
+            <Route path="platforms" element={<PlatformsPage />} />
+
+            {/* Catch-all route (404 - future) */}
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
     </ConfigProvider>
-  )
+  );
 }
 
-export default App
+export default App;
