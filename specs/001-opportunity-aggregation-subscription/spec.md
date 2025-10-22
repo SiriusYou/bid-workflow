@@ -45,13 +45,13 @@ A bid manager wants to choose between instant notifications for critical opportu
 
 **Why this priority**: Different opportunities require different response speeds. High-value or time-sensitive opportunities need immediate attention, while routine monitoring can be batched. Flexibility improves user experience and reduces notification fatigue.
 
-**Independent Test**: Can be fully tested by creating subscriptions with different notification modes (realtime, digest, both), triggering matches throughout the day, and verifying delivery timing and channels. Delivers value by respecting user preferences and reducing interruptions.
+**Independent Test**: Can be fully tested by creating subscriptions with different `notification_frequency` settings (realtime, daily_digest, weekly_digest) and channel toggles, triggering matches throughout the day, and verifying delivery timing per configuration. Delivers value by respecting user preferences and reducing interruptions.
 
 **Acceptance Scenarios**:
 
-1. **Given** a user sets notification mode to "realtime", **When** an opportunity matches, **Then** the user receives an email and IM message within 4 hours of discovery
-2. **Given** a user sets notification mode to "digest" with time 08:00 AM, **When** 5 opportunities match throughout the previous day, **Then** the user receives a single digest email at 08:00 AM listing all 5 opportunities
-3. **Given** a user sets notification mode to "both", **When** an opportunity matches, **Then** the user receives both an immediate notification AND the opportunity appears in the next morning's digest email
+1. **Given** a user enables email and DingTalk channels with `notification_frequency="realtime"`, **When** an opportunity matches, **Then** the user receives both notifications within 4 hours of the match timestamp
+2. **Given** a user sets `notification_frequency="daily_digest"` with `digest_time="08:00"`, **When** 5 opportunities match throughout the previous day, **Then** the user receives a single digest email at 08:00 listing all 5 opportunities
+3. **Given** a user enables calendar reminders with `notification_frequency="weekly_digest"`, **When** opportunities match during the week, **Then** the user receives one weekly digest and calendar invite at the configured digest time summarising all matches
 
 ---
 
@@ -131,24 +131,24 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 
 **Subscription Management**:
 
-- **FR-005**: Users MUST be able to create subscriptions with filter criteria including: keywords (text array), regions (text array), budget range (min/max), and tender categories
-- **FR-006**: Users MUST be able to set notification preferences per subscription: mode (realtime/digest/both), digest delivery time (default 08:00 AM), and channels (email/IM/inbox)
+- **FR-005**: Users MUST be able to create subscriptions with filter criteria including: keywords (text array), regions (text array), and budget range (min/max)
+- **FR-006**: Users MUST be able to configure notification delivery: toggle channels (email, DingTalk, calendar) per subscription, select `notification_frequency` (realtime/daily_digest/weekly_digest) per subscription, and set a global `digest_time` (default 08:00) at the user profile level that applies to all digest-style notifications across all subscriptions
 - **FR-007**: System MUST allow users to activate, deactivate, update, and delete their own subscriptions
 - **FR-008**: System MUST support multiple active subscriptions per user with independent filter criteria
 
 **Subscription Matching**:
 
 - **FR-009**: System MUST evaluate each newly discovered opportunity against all active subscriptions within 4 hours of discovery
-- **FR-010**: System MUST calculate a match score (0.0-1.0) based on: keyword overlap (0.4 weight), region match (0.3 weight), budget range overlap (0.3 weight)
+- **FR-010**: System MUST calculate a match score (0.0-1.0) based on: keyword overlap (0.4 weight), region match (0.3 weight), budget range overlap (0.3 weight). **Budget range overlap calculation**: If subscription has budget_min and budget_max, calculate overlap as `overlap_amount = min(subscription.budget_max, opportunity.budget_max) - max(subscription.budget_min, opportunity.budget_min)`, then `budget_score = max(0, overlap_amount) / (subscription.budget_max - subscription.budget_min)`. If no overlap exists (ranges don't intersect), budget_score = 0. If subscription has no budget filter (both None), budget_score = 1.0 (neutral/full match). Total match_score = (keyword_score * 0.4) + (region_score * 0.3) + (budget_score * 0.3)
 - **FR-011**: System MUST consider a subscription matched only if ALL specified criteria have non-zero matches (AND logic, not OR)
 - **FR-012**: System MUST record each match in a subscription_matches table with subscription_id, opportunity_id, match_score, and matched_at timestamp
 
 **Notification Delivery**:
 
-- **FR-013**: System MUST send realtime notifications within 4 hours of opportunity discovery for subscriptions with mode "realtime" or "both"
-- **FR-014**: System MUST send digest notifications at the user-specified time (default 08:00 AM) for subscriptions with mode "digest" or "both", containing all opportunities matched since the last digest
+- **FR-013**: System MUST send realtime notifications within 4 hours of subscription match creation timestamp (matched_at field in subscription_match table) for subscriptions with notification_frequency "realtime"
+- **FR-014**: System MUST send digest notifications at the user-specified `digest_time` (default 08:00) for subscriptions with `notification_frequency` of `daily_digest` or `weekly_digest`, containing all opportunities matched since the last digest window
 - **FR-015**: System MUST deliver notifications via email using Alibaba Cloud DirectMail and via IM using DingTalk API based on subscription channel preferences
-- **FR-016**: System MUST track notification delivery status (queued, sending, sent, delivered, failed) and retry failed deliveries up to 3 times with exponential backoff
+- **FR-016**: System MUST track notification delivery status (queued, sending, sent, delivered, failed) and retry failed deliveries up to 3 times with exponential backoff intervals: 1 minute (1st retry), 5 minutes (2nd retry), 15 minutes (3rd retry). After 3 failures, log to audit_log with ERROR severity and notify admin dashboard
 - **FR-017**: System MUST prevent duplicate notifications when a single opportunity matches multiple subscriptions for the same user (consolidate into one notification listing all matching subscription names)
 - **FR-032**: System MUST handle calendar invite failures by immediately falling back to email notification with attached .ics file. No retry attempts are made on calendar API failures to prevent delivery delays. The notification audit log MUST record the fallback event with original failure reason for monitoring.
 
@@ -180,11 +180,11 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 
 **RPA Automation**:
 
-- **FR-030**: System MUST calculate RPA intervention queue priority score (0.0-1.0) using three weighted components: (1) timeout proximity = (1 - e^(-seconds_elapsed/60)) * 0.4, providing exponential urgency as 180-second timeout approaches, (2) deadline proximity = (1 - days_until_deadline/30) * 0.4 capped at 30 days, and (3) platform failure rate = (failures_24h / polls_24h) * 0.2. Total priority = timeout_component + deadline_component + failure_component.
+- **FR-030**: System MUST calculate RPA intervention queue priority score (0.0-1.0) using three weighted components: (1) timeout proximity = (1 - e^(-seconds_elapsed/60)) * 0.4, providing exponential urgency as 180-second timeout approaches, (2) deadline proximity = (1 - days_until_deadline/30) * 0.4 capped at 30 days, and (3) platform failure rate = (failures_24h / polls_24h) * 0.2. Total priority = timeout_component + deadline_component + failure_component. **Clock start definition**: `seconds_elapsed` begins counting from the moment the platform health monitor detects a validation failure (status transitions to "validation-failed" or "failed polls") and queues the RPA intervention request. The 180-second timeout threshold represents the maximum acceptable delay before human intervention is required.
 
 **Subscription Analytics**:
 
-- **FR-033**: System MUST calculate subscription match rate using time-window based formula: match_rate = (matches_in_period / opportunities_discovered_in_period) where period is configurable (daily/weekly/monthly). Default to 7-day rolling window for trend analysis. Display match rate as percentage (0-100%) with minimum 10 opportunities threshold before showing rate to prevent misleading low-sample statistics.
+- **FR-033**: System MUST calculate subscription match rate using time-window based formula: match_rate = (matches_in_period / opportunities_discovered_in_period) where period is configurable (daily/weekly/monthly). Default to 7-day rolling window for trend analysis. Display match rate as percentage (0-100%) with minimum 10 opportunities threshold before showing rate to prevent misleading low-sample statistics. **Scope clarification**: `opportunities_discovered_in_period` counts ALL opportunities discovered during the time window regardless of validation status (includes validation-failed opportunities). Rationale: Match rate measures subscription effectiveness at identifying relevant opportunities from the total pool, not just successfully validated ones. If a subscription consistently matches validation-failed opportunities, this indicates either overly broad subscription filters or systemic platform data quality issues that warrant investigation.
 
 **Budget Analysis**:
 
@@ -198,7 +198,7 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 
 - **Opportunity**: Represents a tender opportunity discovered from external platforms. Key attributes: source_platform (enum), tender_title (text, searchable), publishing_agency (text), budget_min/max (decimal, nullable), publication_date (timestamp, indexed), deadline (timestamp, indexed), opportunity_url (URL), match_score (float 0.0-1.0), status (active/inactive/converted), raw_content (JSONB for original data), created_at/updated_at (timestamps). **Scale assumption**: Expected volume of 200K-500K opportunities after 1 year of operation based on national 4-platform coverage (CCGP, Shanghai ZFCG, Guangdong ZFCG, Beijing GGZY) with 30-minute aggregation intervals and high discovery rate. Indexing strategy and partition planning MUST accommodate this growth trajectory.
 
-- **Subscription**: User's saved search criteria for automated alerts. Key attributes: owner_user_id (FK to User), name (string, user-defined), keywords (text array, min 1 element), regions (text array), budget_min/max (decimal, nullable), tender_categories (text array, nullable), notification_preferences (JSONB: mode enum, digest_time, channels array), is_active (boolean, default true), created_at, last_matched_at (timestamp, nullable)
+- **Subscription**: User's saved search criteria for automated alerts. Key attributes: owner_user_id (FK to User), name (string, user-defined), keywords (text array, min 1 element), regions (text array), budget_min/max (decimal, nullable), notification_channels (JSONB booleans for dingtalk/email/calendar), notification_frequency (TEXT: realtime/daily_digest/weekly_digest), is_active (boolean, default true), created_at, last_matched_at (timestamp, nullable). NOTE: digest_time configuration is stored at the user profile level (not per-subscription) as specified in FR-006 and FR-014.
 
 - **Subscription Match**: Join table tracking which opportunities matched which subscriptions. Key attributes: subscription_id (FK), opportunity_id (FK), match_score (float 0.0-1.0), matched_at (timestamp), notified (boolean, tracks delivery). Composite primary key (subscription_id, opportunity_id)
 
