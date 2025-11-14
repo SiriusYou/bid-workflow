@@ -1,4 +1,15 @@
--- 初版表结构（MVP）
+-- ============================================================
+-- LEGACY EXAMPLE SCHEMA (COMMENTED OUT - For reference only)
+-- ============================================================
+-- NOTE: This is an early prototype schema kept for documentation purposes.
+-- The actual implementation uses the schemas defined below.
+--
+-- Terminology note: In the legacy schema, "tender" refers to bid projects.
+-- The current schema uses:
+--   - "opportunity" table for external tenders discovered via aggregation
+--   - "bid_project" table for post-conversion projects (defined below)
+-- ============================================================
+/*
 CREATE TABLE tender (
   id SERIAL PRIMARY KEY,
   source TEXT,
@@ -48,13 +59,14 @@ CREATE TABLE audit_log (
   target TEXT,
   at TIMESTAMP DEFAULT now()
 );
+*/
 
 -- ============================================================
 -- OPPORTUNITY TABLE (Discovery/Aggregation Domain)
 -- ============================================================
 -- Semantic distinction: opportunity = external tender discovered via aggregation
---                      tender = internal bid project after go/no-go decision
--- Relationship: Opportunities can be converted to tenders (1:1 linkage)
+--                      bid_project = internal project after go/no-go decision (post-conversion)
+-- Relationship: Opportunities can be converted to bid_projects (1:1 linkage via FR-022)
 
 CREATE TABLE opportunity (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -72,7 +84,7 @@ CREATE TABLE opportunity (
   validation_errors TEXT[] NULL,
   raw_content JSONB NULL,
   deduplication_hash TEXT NULL,
-  converted_to_tender_id INT NULL REFERENCES tender(id),
+  converted_to_bid_project_id UUID NULL,  -- FK added later to avoid circular dependency
   created_at TIMESTAMP NOT NULL DEFAULT now(),
   updated_at TIMESTAMP NOT NULL DEFAULT now(),
   CONSTRAINT budget_min_lte_max CHECK (budget_min IS NULL OR budget_max IS NULL OR budget_min <= budget_max)
@@ -88,11 +100,61 @@ CREATE INDEX idx_opportunity_fulltext ON opportunity USING gin(to_tsvector('simp
 COMMENT ON TABLE opportunity IS 'External tender opportunities discovered via platform aggregation (discovery domain)';
 COMMENT ON COLUMN opportunity.source_platform IS '4-platform baseline: CCGP, Shanghai ZFCG, Guangdong ZFCG, Beijing GGZY (per spec.md FR-001)';
 COMMENT ON COLUMN opportunity.deduplication_hash IS 'Composite hash: md5(normalized_title + publishing_agency + publication_date) for cross-platform deduplication';
-COMMENT ON COLUMN opportunity.converted_to_tender_id IS 'Links to tender (bid project) created from this opportunity (per spec.md User Story 6)';
+COMMENT ON COLUMN opportunity.converted_to_bid_project_id IS 'Links to bid_project created from this opportunity (per spec.md FR-022, User Story 6)';
 COMMENT ON COLUMN opportunity.validation_errors IS 'Human-readable validation failure reasons when status=validation_failed';
 
--- Optionally add reverse linkage to tender table (non-breaking change)
--- ALTER TABLE tender ADD COLUMN IF NOT EXISTS source_opportunity_id UUID NULL REFERENCES opportunity(id);
+-- Reverse linkage to bid_project table handled via bid_project.conversion_source_id (per FR-026 rollback support)
+
+-- ============================================================
+-- BID PROJECT TABLE (Execution/Project Management Domain)
+-- ============================================================
+-- Active bidding effort converted from an opportunity (post-conversion per FR-022)
+
+CREATE TABLE bid_project (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  opportunity_id UUID NULL REFERENCES opportunity(id),  -- Nullable if manual creation
+  project_title TEXT NOT NULL,
+  tender_source_url TEXT NULL,
+  budget NUMERIC NULL,
+  budget_currency TEXT NOT NULL DEFAULT 'CNY',
+  clarification_deadline TIMESTAMP NULL,
+  submission_deadline TIMESTAMP NOT NULL,
+  bid_opening_date TIMESTAMP NULL,
+  status TEXT NOT NULL DEFAULT 'screening' CHECK (status IN ('screening', 'preparation', 'review', 'submission_pending', 'submitted', 'archived')),
+  assigned_bid_manager_id UUID NOT NULL,  -- FK to users table (enforced at application level)
+  team_member_ids UUID[] NULL,  -- Array of user IDs (enforced at application level)
+  deleted_at TIMESTAMP NULL,  -- Soft delete for rollback support (per FR-026)
+  conversion_source_id UUID NULL REFERENCES opportunity(id),  -- For rollback tracking (per FR-026)
+  created_at TIMESTAMP NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP NOT NULL DEFAULT now(),
+  -- NOTE: "Deadline must be future" validation enforced at application layer per FR-024,
+  --       not in schema, to allow historical data import and testing scenarios
+  CONSTRAINT bid_project_clarification_before_submission CHECK (
+    clarification_deadline IS NULL OR clarification_deadline < submission_deadline
+  ),
+  CONSTRAINT bid_project_opening_after_submission CHECK (
+    bid_opening_date IS NULL OR bid_opening_date > submission_deadline
+  )
+);
+
+CREATE INDEX idx_bid_project_opportunity ON bid_project(opportunity_id) WHERE opportunity_id IS NOT NULL;
+CREATE INDEX idx_bid_project_status ON bid_project(status, updated_at DESC) WHERE deleted_at IS NULL;
+CREATE INDEX idx_bid_project_submission_deadline ON bid_project(submission_deadline ASC) WHERE status IN ('screening', 'preparation', 'review', 'submission_pending') AND deleted_at IS NULL;
+CREATE INDEX idx_bid_project_clarification_deadline ON bid_project(clarification_deadline ASC) WHERE clarification_deadline IS NOT NULL AND status IN ('screening', 'preparation') AND deleted_at IS NULL;
+CREATE INDEX idx_bid_project_manager ON bid_project(assigned_bid_manager_id) WHERE deleted_at IS NULL;
+CREATE INDEX idx_bid_project_conversion_source ON bid_project(conversion_source_id) WHERE conversion_source_id IS NOT NULL;
+CREATE INDEX idx_bid_project_active ON bid_project(created_at DESC) WHERE deleted_at IS NULL;
+
+COMMENT ON TABLE bid_project IS 'Active bidding effort converted from opportunity (execution domain, post-conversion per FR-022)';
+COMMENT ON COLUMN bid_project.opportunity_id IS 'Source opportunity (nullable for manually created projects)';
+COMMENT ON COLUMN bid_project.deleted_at IS 'Soft delete timestamp for rollback support (per FR-026), preserves audit trail';
+COMMENT ON COLUMN bid_project.conversion_source_id IS 'Tracks original opportunity for rollback operation (per FR-026), enables restoration';
+COMMENT ON COLUMN bid_project.status IS 'State machine: screening → preparation → review → submission_pending → submitted → archived';
+COMMENT ON COLUMN bid_project.team_member_ids IS 'Array of user UUIDs with project access (RBAC enforcement at application level)';
+
+-- Add FK constraint from opportunity to bid_project (circular dependency resolution)
+ALTER TABLE opportunity ADD CONSTRAINT fk_opportunity_bid_project
+  FOREIGN KEY (converted_to_bid_project_id) REFERENCES bid_project(id);
 
 -- ============================================================
 -- NEW ENTITIES FOR OPPORTUNITY AGGREGATION ENHANCEMENTS (2025-10-17)
@@ -139,7 +201,7 @@ COMMENT ON COLUMN platform_poll_state.html_validation_status IS 'Selector valida
 -- RPA 人工干预队列: 持久化存储需要操作员介入的 RPA 任务 (2FA, CAPTCHA 等)
 CREATE TABLE rpa_intervention_queue (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  tender_id INTEGER NOT NULL,  -- Can be -1 for pre-conversion opportunities
+  bid_project_id UUID NULL,  -- NULL for pre-conversion opportunities, UUID for post-conversion bid projects
   platform TEXT NOT NULL CHECK (platform IN ('ccgp_central', 'shanghai_zfcg', 'guangdong_zfcg', 'beijing_ggzy')),
   step TEXT NOT NULL,
   input_type_required TEXT NOT NULL CHECK (input_type_required IN ('sms_code', 'captcha_solution', 'password', 'other')),
@@ -163,15 +225,16 @@ CREATE TABLE rpa_intervention_queue (
   )
 );
 
-CREATE INDEX idx_rpa_intervention_tender ON rpa_intervention_queue(tender_id);
+CREATE INDEX idx_rpa_intervention_bid_project ON rpa_intervention_queue(bid_project_id) WHERE bid_project_id IS NOT NULL;
 CREATE INDEX idx_rpa_intervention_platform ON rpa_intervention_queue(platform);
 CREATE INDEX idx_rpa_intervention_status ON rpa_intervention_queue(status, paused_at DESC);
 CREATE INDEX idx_rpa_intervention_active_timeout ON rpa_intervention_queue(timeout_at) WHERE status = 'active';
 CREATE INDEX idx_rpa_intervention_priority ON rpa_intervention_queue(priority_score DESC, paused_at ASC) WHERE status = 'active';
 
 COMMENT ON TABLE rpa_intervention_queue IS 'Persistent storage for RPA tasks paused for manual operator intervention (2FA, CAPTCHA), complements Redis ephemeral state';
+COMMENT ON COLUMN rpa_intervention_queue.bid_project_id IS 'NULL for pre-conversion opportunities, UUID for post-conversion bid projects';
 COMMENT ON COLUMN rpa_intervention_queue.priority_score IS 'Urgency score (0.0-1.0) from timeout proximity (40%), deadline proximity (40%), platform failure rate (20%)';
-COMMENT ON COLUMN rpa_intervention_queue.redis_key IS 'Corresponding Redis key (rpa_pause:{tender_id}) for cross-reference';
+COMMENT ON COLUMN rpa_intervention_queue.redis_key IS 'Corresponding Redis key (rpa_pause:{bid_project_id}) for cross-reference';
 
 -- 自动清理旧的已解决干预记录 (保留30天)
 CREATE OR REPLACE FUNCTION cleanup_old_rpa_interventions() RETURNS void AS $$
@@ -184,22 +247,10 @@ $$ LANGUAGE plpgsql;
 
 COMMENT ON FUNCTION cleanup_old_rpa_interventions IS 'Scheduled daily to hard delete resolved/timeout interventions older than 30 days';
 
--- ALTER EXISTING opportunity/tender TABLE (示例 - 实际需要根据已有 schema 调整)
--- 如果项目使用 tender 表名而非 opportunity, 则此 DDL 需相应调整
--- 添加 validation_failed 状态和验证错误字段
-DO $$
-BEGIN
-  -- 检查 tender 表是否存在 status 列，如果存在则添加新状态约束
-  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='tender' AND column_name='status') THEN
-    -- 注意：如果已有 CHECK 约束，需要先删除旧约束再添加新的
-    -- 这里假设没有 CHECK 约束或使用 enum type
-    -- 实际迁移时需要用 ALTER TYPE 或 重建约束
-    EXECUTE 'ALTER TABLE tender ADD COLUMN IF NOT EXISTS validation_errors TEXT[]';
-    RAISE NOTICE 'Added validation_errors column to tender table (if not exists)';
-  END IF;
-END $$;
-
-COMMENT ON COLUMN tender.validation_errors IS 'Human-readable validation failure reasons when status=validation_failed';
+-- NOTE: The legacy 'tender' table (lines 13-61) is for reference only.
+-- Actual validation_errors support is built into the opportunity table (line 84).
+-- If migrating from legacy schema, the bid_project table (per entities.md) should be
+-- used for post-conversion project management instead of the legacy 'tender' table.
 
 -- 初始化平台轮询状态 (仅插入不存在的记录)
 INSERT INTO platform_poll_state (platform)
@@ -217,7 +268,8 @@ ON CONFLICT (platform) DO NOTHING;
 -- 订阅表: 用户定义的关键词/地区过滤器,用于机会匹配和通知投递
 CREATE TABLE subscription (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID NOT NULL,  -- FK to users(id) - RBAC: BidManager role
+  owner_user_id UUID NOT NULL,  -- FK to users(id) - RBAC: BidManager role
+  name TEXT NULL,  -- User-friendly subscription name (optional)
   keywords TEXT[] NOT NULL CHECK (array_length(keywords, 1) BETWEEN 1 AND 10),
   regions TEXT[] NULL,
   min_budget NUMERIC NULL,
@@ -231,7 +283,7 @@ CREATE TABLE subscription (
   updated_at TIMESTAMP NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_subscription_user ON subscription(user_id) WHERE is_active = true;
+CREATE INDEX idx_subscription_user ON subscription(owner_user_id) WHERE is_active = true;
 CREATE INDEX idx_subscription_keywords ON subscription USING gin(keywords);
 CREATE INDEX idx_subscription_match_count ON subscription(match_count_7d DESC) WHERE is_active = true;
 

@@ -261,6 +261,16 @@
 - [X] T075 [US4] Add pause/resume toggle to SubscriptionList component (update is_active via API)
 - [X] T076 [US4] Add edit functionality to SubscriptionForm component (pre-populate existing values)
 - [X] T077 [US4] Add delete confirmation modal to SubscriptionList component (with audit trail preservation notice)
+- [X] T077a [P] [US4] Add match rate warning badge to SubscriptionList component (FR-033: display "⚠️ 低匹配率" badge when match_rate <10% with ≥10 opportunities) *(completed: workshop decision "Option A: UI warning only" implemented in frontend/src/components/SubscriptionList.tsx:240-253)*
+  - **ACCEPTANCE CRITERIA**:
+    1. Add conditional badge rendering in SubscriptionList component row for each subscription
+    2. Display "⚠️ 低匹配率" (Low Match Rate) badge in orange/warning color when `match_rate < 10.0 && opportunities_count >= 10`
+    3. Add tooltip on badge hover explaining: "This subscription has matched <10% of opportunities in the last 7 days. Consider refining your filter criteria."
+    4. Badge should appear next to match_rate percentage display (already implemented in T052a)
+    5. Badge should be hidden when opportunities_count < 10 (insufficient sample size per FR-033)
+  - **EFFORT ESTIMATE**: 0.5 days
+  - **DEPENDENCIES**: T052a (match rate display), T048 (analytics service)
+  - **REFERENCE**: FR-033 workshop decision 2025-10-31, analysis finding M2
 
 **Checkpoint**: User Story 4 complete - subscription management with full lifecycle controls
 
@@ -337,7 +347,45 @@
 **Audit & Logging**:
 - [X] T100 [US6] Add audit logging for opportunity conversions (opportunity_converted event with tender_id)
 
-**Checkpoint**: User Story 6 complete - full workflow from discovery to bid project creation
+**Post-Conversion Workflows** *(added 2025-11-13 per FR-025)*:
+- [ ] T100A [US6] Implement post-conversion trigger coordinator in `backend/src/services/opportunity/conversion_triggers.py`
+  - **ACCEPTANCE CRITERIA**:
+    1. ✅ Create calendar entries (deadline T-3d, T-1d) via `NotificationService.create_calendar_invite()`
+    2. ✅ Assign default team members (BidManager + viewers from subscription owner's team) via `RBACService.assign_default_team()`
+    3. ✅ Initialize document checklist from tender requirements (extract from `opportunity.raw_content`)
+    4. ✅ All triggers complete <5s (p95), failures logged to audit_log with ERROR severity + Sentry alert
+    5. ✅ Trigger failures NON-BLOCKING (conversion succeeds, errors logged for administrator review)
+  - **DEPENDS ON**: T093 (conversion service implementation)
+
+- [ ] T100B [P] [US6] Write contract tests for post-conversion triggers in `backend/tests/contract/test_conversion_triggers.py`
+  - Test calendar creation, team assignment, checklist initialization
+  - Mock NotificationService, RBACService to isolate trigger logic
+  - Test failure scenarios (trigger fails but conversion succeeds)
+  - **DEPENDS ON**: T100A
+
+**Conversion Rollback** *(added 2025-11-13 per FR-026)*:
+- [ ] T100C [US6] Implement conversion rollback in `backend/src/services/opportunity/converter.py::rollback_conversion()`
+  - **ACCEPTANCE CRITERIA**:
+    1. ✅ Soft delete bid_project (set `deleted_at`, preserve record for audit)
+    2. ✅ Restore opportunity status → "new"
+    3. ✅ Preserve notifications + audit_log (no reversal per Constitution VI)
+    4. ✅ Write rollback audit_log entry with actor, timestamp, rollback_reason
+    5. ✅ Rollback completes <3s (p95)
+    6. ✅ Operation is idempotent (safe to retry without side effects)
+  - **DEPENDS ON**: T093
+
+- [ ] T100D [P] [US6] Write integration tests for rollback in `backend/tests/integration/test_conversion_rollback.py`
+  - Test rollback restores opportunity, soft-deletes project, preserves audit trail
+  - Test idempotency (calling rollback twice produces same result)
+  - Test error cases (project in progress → 409 Conflict)
+  - **DEPENDS ON**: T100C
+
+- [ ] T100E [US6] Add POST /bid-projects/{id}/rollback endpoint in `backend/src/api/routes/opportunities.py`
+  - Require BidManager or Admin role
+  - Return 409 Conflict if project status ≠ 'screening'
+  - **DEPENDS ON**: T100C
+
+**Checkpoint**: User Story 6 complete - full workflow from discovery to bid project creation with triggers and rollback support
 
 ---
 
@@ -413,7 +461,42 @@
 - [X] T120 [US8] Create RPAInterventionQueue component in `frontend/src/components/RPAInterventionQueue.tsx` (operator dashboard with priority sorting)
 - [X] T121 [US8] Create ResolutionModal component in `frontend/src/components/ResolutionModal.tsx` (operator input form for 2FA/CAPTCHA)
 
-**Checkpoint**: ✅ RPA intervention queue complete with priority-based operator workflow
+**Authentication Challenge Detection (FR-038)**:
+- [X] T137 [US8] Implement AuthenticationException in `backend/src/services/aggregation/exceptions.py` with `intervention_required=True` flag
+  - **ACCEPTANCE CRITERIA**:
+    1. Create `AuthenticationException` class inheriting from base exception
+    2. Include fields: `platform`, `intervention_type` (2FA/CAPTCHA/session_expired), `intervention_required=True`
+    3. Add contextual metadata: `challenge_url`, `screenshot_path` for operator reference
+  - **EFFORT ESTIMATE**: 0.5 days
+  - **DEPENDENCIES**: None
+- [X] T138 [US8] Add authentication challenge detection to platform adapters (FR-038: DOM selectors for 2FA/CAPTCHA/session expiration)
+  - **ACCEPTANCE CRITERIA**:
+    1. Update each platform adapter (CCGP, Shanghai, Guangdong, Beijing) with authentication challenge detection
+    2. Add DOM selectors for: 2FA input fields, CAPTCHA images, session expiration messages
+    3. Raise `AuthenticationException` when challenge detected during opportunity fetch
+    4. Document platform-specific selectors in `docs/05-automation/rpa/platform_playbooks/` or `specs/001-opportunity-aggregation-subscription/contracts/rpa-authentication-selectors.md`
+  - **EFFORT ESTIMATE**: 2 days (0.5 days per platform)
+  - **DEPENDENCIES**: T137 (AuthenticationException class)
+- [X] T139 [US8] Implement DingTalk notification trigger for RPA operator intervention (FR-038: 1-minute SLA) ✅ **COMPLETE**
+  - **ACCEPTANCE CRITERIA**:
+    1. ✅ When `AuthenticationException` raised, trigger DingTalk notification to RPA operators group - `orchestrator.py:729-805` (`_notify_rpa_intervention()`)
+    2. ✅ Notification includes: platform name, intervention type, priority score, timeout countdown (24 hours) - `orchestrator.py:817-876` (`_build_rpa_intervention_message()`)
+    3. ✅ Notification sent within 1 minute of exception detection (per FR-038 SLA) - 30-second timeout ensures <1-minute SLA compliance
+    4. ✅ Add retry logic with exponential backoff for notification delivery failures - `orchestrator.py:682-727` with tenacity library (3 attempts: 1s, 2s, 4s)
+  - **EFFORT ESTIMATE**: 1 day
+  - **DEPENDENCIES**: T117 (queue manager for intervention session creation), T138 (authentication detection)
+  - **TESTS**: 5/5 unit tests passing (`tests/unit/test_dingtalk_retry.py`), 6 integration tests (`tests/integration/test_rpa_notification_delivery.py`)
+- [X] T140 [US8] Enforce 24-hour intervention session timeout (FR-038: automatic failure after timeout) ✅ **COMPLETE**
+  - **ACCEPTANCE CRITERIA**:
+    1. ✅ Add background job to check for expired intervention sessions (runs every 15 minutes) - Celery beat schedule configured with `crontab(minute="*/15")`
+    2. ✅ Sessions not resolved within 24 hours automatically marked as `status='timeout'` - `mark_timed_out_interventions()` implementation
+    3. ✅ Timeout events logged to audit_log with severity='warning' - AuditLog creation with actor='system:timeout_enforcer'
+    4. ✅ Platform poll state marked as `failure` when intervention times out, incrementing `consecutive_failure_count` to track authentication failures and trigger FR-037 reset logic at 3 failures (revised from "Opportunity marked as validation-failed" - RPA interventions occur at platform level during authentication BEFORE opportunities are fetched, so tracking failures at platform level via PlatformPollState integrates with FR-029 health status and FR-037 reset logic)
+  - **EFFORT ESTIMATE**: 1 day
+  - **DEPENDENCIES**: T115 (RPAInterventionQueue model with timeout_at field)
+  - **IMPLEMENTATION NOTES**: See `backend/claudedocs/t140-ac4-analysis.md` for architectural analysis and AC#4 revision rationale. Platform-level failure tracking via `consecutive_failure_count` provides better integration with existing health monitoring (FR-029) and poll state reset logic (FR-037) than opportunity-level validation-failed status.
+
+**Checkpoint**: ✅ RPA intervention queue complete with priority-based operator workflow and FR-038 authentication challenge handling
 
 ---
 
@@ -435,7 +518,34 @@
 - [ ] T130 [P] Security hardening: input validation, SQL injection prevention, XSS protection
 - [ ] T131 [P] Code cleanup and refactoring across all services
 - [ ] T132 [P] Performance optimization: query optimization, caching strategies, connection pooling
-- [ ] T133 [P] [Phase 11] Implement budget anomaly detector in `backend/src/services/analytics/budget_anomaly.py` (FR-034: statistical outlier detection with rule-based MVP - workshop decision 2025-10-31)
+- [ ] T132a [P] Implement opportunity soft delete with 2-year retention policy in `backend/src/models/opportunity.py` (FR-026)
+  - **ACCEPTANCE CRITERIA**:
+    1. Add `archived_at` timestamp field to Opportunity model (nullable)
+    2. Implement `archive_opportunity(opportunity_id: UUID)` method that sets `status='archived'` and `archived_at=now()`
+    3. Add background Celery task `cleanup_expired_opportunities()` that hard-deletes opportunities where `archived_at < (now() - 2 years)`
+    4. Schedule cleanup task to run monthly via Celery beat
+    5. Exclude archived opportunities from dashboard queries by default (add `include_archived` flag for admin access)
+  - **EFFORT ESTIMATE**: 0.5 days
+  - **DEPENDENCIES**: T024 (Opportunity model)
+- [ ] T132b [P] Add subscription match retention policy documentation in `docs/03-architecture/data-model/retention-policies.md` (FR-027)
+  - **ACCEPTANCE CRITERIA**:
+    1. Document indefinite retention policy for subscription_matches table (no automatic deletion)
+    2. Specify rationale: audit trail compliance, historical analysis, match rate trend calculation
+    3. Add manual cleanup procedure for administrators (SQL scripts with safety checks)
+    4. Document storage impact: estimated growth rate, partition strategy at 1M+ matches
+  - **EFFORT ESTIMATE**: 0.25 days
+  - **DEPENDENCIES**: T043 (SubscriptionMatch model)
+- [ ] T132c [P] Implement admin alerting for aggregation failures in `backend/src/services/notification/admin_alerts.py` (FR-028)
+  - **ACCEPTANCE CRITERIA**:
+    1. Create `AdminAlertService` class with `notify_aggregation_failure(platform: str, error: str, timestamp: datetime)` method
+    2. Send DingTalk notification to admin group when aggregation fails (reuse T139 webhook retry logic)
+    3. Include in alert: platform identifier, error message, failure timestamp, consecutive failure count
+    4. Trigger alert when `platform_poll_state.last_poll_error IS NOT NULL` and `consecutive_failure_count >= 1`
+    5. Add rate limiting: max 1 alert per platform per hour (prevent alert spam)
+    6. Log alert delivery to audit_log with severity='error'
+  - **EFFORT ESTIMATE**: 0.5 days
+  - **DEPENDENCIES**: T025 (PlatformPollState model), T139 (DingTalk webhook retry logic)
+- [X] T133 [P] [Phase 11] Implement budget anomaly detector in `backend/src/services/analytics/budget_anomaly.py` (FR-034: statistical outlier detection with rule-based MVP - workshop decision 2025-10-31) ✅ COMPLETE
   - **ACCEPTANCE CRITERIA**:
     1. Create `BudgetAnomalyService` class with `detect_anomalies(opportunity_id: UUID) -> Dict` method
     2. Implement **3 severity tiers**: INFO (2σ < budget < 3σ), WARNING (3σ < budget < 5σ), CRITICAL (budget > 5σ)
@@ -447,7 +557,21 @@
     8. Handle edge cases: insufficient samples (return None), missing budget values (skip)
   - **EFFORT ESTIMATE**: 1-2 days
   - **DEPENDENCIES**: None (independent analytics service)
-- [ ] T134 [P] [Phase 11] Implement ML recommender with simple scoring MVP in `backend/src/services/ml/recommender.py` (FR-035: hybrid approach with ML-ready interface - workshop decision 2025-10-31)
+  - **STATUS**: Implementation complete (11/11 tests passing, 96% coverage)
+- [ ] T133a [P] [US4] Create budget analysis dashboard component in `frontend/src/pages/BudgetAnalysisDashboard.tsx` (FR-034: display flagged opportunities with visual severity indicators)
+  - **ACCEPTANCE CRITERIA**:
+    1. Create BudgetAnalysisDashboard page component accessible from main navigation
+    2. Display table of flagged opportunities with columns: opportunity title, region, procurement type, budget amount, z-score, severity badge
+    3. Implement severity visualization: INFO (blue badge), WARNING (orange badge), CRITICAL (red badge) with icons
+    4. Add category statistics panel showing: category name, sample size, mean budget, std deviation (grouped by region + procurement type)
+    5. Implement dismiss/false-positive marking: "Dismiss" button per row that sends PATCH request to backend, updates UI state
+    6. Add filter controls: severity filter (ALL/INFO/WARNING/CRITICAL), region filter, date range selector (default: last 90 days)
+    7. Integrate with T133 backend service via GET `/api/v1/analytics/budget-anomalies` endpoint
+    8. Display "Insufficient data" message for categories with <30 samples (per T133 minimum sample size)
+  - **EFFORT ESTIMATE**: 1.5 days
+  - **DEPENDENCIES**: T133 (BudgetAnomalyService backend implementation)
+  - **REFERENCE**: FR-034, analysis finding M3
+- [X] T134 [P] [Phase 11] Implement ML recommender with simple scoring MVP in `backend/src/services/ml/recommender.py` (FR-035: hybrid approach with ML-ready interface - workshop decision 2025-10-31) ✅ COMPLETE
   - **ACCEPTANCE CRITERIA**:
     1. Create `MLRecommenderService` class with clean interface: `get_recommendations(user_id: UUID, confidence_threshold: float = 0.7) -> List[Opportunity]`
     2. **MVP Algorithm**: Simple keyword overlap scoring (weighted match between subscription keywords and opportunity keywords)
@@ -461,6 +585,8 @@
   - **EFFORT ESTIMATE**: 3 days (includes interface design and simple scoring implementation)
   - **DEPENDENCIES**: T048 (subscription analytics service for historical win rates)
   - **POST-MVP ENHANCEMENT**: T134-ML (Phase 12) - Collaborative filtering + content-based hybrid model training
+  - **STATUS**: Implementation complete (13/13 tests passing, 96% coverage)
+  - **NOTE**: Historical win rate returns None until Tender model enhancement. T048 provides analytics service interface but category win rate calculation requires Tender model to have region/procurement_category fields (currently only has JSONB project_metadata). See recommender.py lines 319-345 for short-circuit logic that prevents misleading platform-wide win rates being presented as "category" rates.
 - [ ] T135 [P] Add unit tests for platform-specific parsers in `backend/tests/unit/services/`:
   - test_date_extraction.py (FR-003: Chinese date formats, deadline parsing edge cases)
   - test_budget_parsing.py (FR-004: currency format variations, range extraction)
@@ -711,6 +837,13 @@ Stories complete and integrate independently.
     - DingTalk group bot configuration
     - Webhook URL configuration in settings
   - **Validation**: Contract tests already passing (`backend/tests/contract/test_dingtalk_api.py` 10/10), integration tests ready
+  - **Production Acceptance Criteria** *(added 2025-11-11 per analysis finding U2)*:
+    1. ✅ **Delivery Success Rate**: Achieve ≥95% successful webhook delivery rate in production environment (measured over 7-day window)
+    2. ✅ **Retry Verification**: Test webhook retry logic with intentional failures - verify 3 retry attempts with exponential backoff (1s, 2s, 4s per T139 implementation)
+    3. ✅ **Rate Limit Handling**: Test with >20 messages/min burst - verify graceful backoff when hitting DingTalk rate limits
+    4. ✅ **Signature Verification**: Validate HMAC-SHA256 signature on all webhook requests - reject invalid signatures
+    5. ✅ **Webhook Response Parsing**: Verify correct handling of DingTalk response codes (0=success, 40035=invalid webhook, 45009=rate limit)
+    6. ✅ **Audit Trail**: Confirm all webhook delivery attempts (success/failure) logged to audit_log with correlation IDs
   - **Reference**: `docs/03-architecture/technology-decisions.md` Decision 1, `backend/claudedocs/codex-analysis-digest-fix.md` lines 96-114
 
 - [ ] T061-PROD [P] Implement real Alibaba DirectMail API integration
@@ -731,6 +864,14 @@ Stories complete and integrate independently.
     - Webhook endpoint for delivery status callbacks
   - **Cost Estimate**: ¥10-20/month for MVP volume (<1000 emails/day)
   - **Validation**: Contract tests already passing (`backend/tests/contract/test_email_service.py` 14/14), integration tests ready
+  - **Production Acceptance Criteria** *(added 2025-11-11 per analysis finding U2)*:
+    1. ✅ **Delivery Success Rate**: Achieve ≥95% successful email delivery rate (measured over 7-day window, excluding permanent failures like invalid addresses)
+    2. ✅ **Bounce Handling**: Implement bounce/complaint webhook processing - update notification status to 'failed' with failure_reason='bounced' or 'complained'
+    3. ✅ **Template Rendering**: Validate HTML + plaintext email rendering for realtime/digest notifications with proper encoding (UTF-8 for Chinese characters)
+    4. ✅ **Request Signing**: Verify AccessKey signature on all DirectMail API requests - test with invalid credentials to confirm rejection
+    5. ✅ **Retry Logic**: Test with transient API failures (503, timeout) - verify 3 retry attempts with exponential backoff (1min, 5min, 15min per FR-016)
+    6. ✅ **Deliverability Testing**: Send test emails to multiple providers (Gmail, Outlook, 163.com) - verify SPF/DKIM authentication passes and inbox delivery (not spam)
+    7. ✅ **Cost Validation**: Monitor DirectMail API usage - confirm ¥10-20/month cost estimate for MVP volume (<1000 emails/day)
   - **Reference**: `docs/03-architecture/technology-decisions.md` Decision 1, `backend/claudedocs/codex-analysis-digest-fix.md` lines 96-114
 
 - [ ] T062-PROD [P] Implement real Calendar API integration
@@ -751,6 +892,13 @@ Stories complete and integrate independently.
     - Calendar event templates (title/description/time formatting)
   - **Complexity**: Higher than T060-PROD/T061-PROD due to OAuth flow + fallback coordination
   - **Validation**: Contract tests already passing, integration test for fallback already implemented (`backend/tests/integration/test_notification_delivery.py:130`)
+  - **Production Acceptance Criteria** *(added 2025-11-11 per analysis finding U2)*:
+    1. ✅ **Calendar Delivery Success**: Achieve ≥90% successful calendar invite delivery rate for DingTalk/WeChat Work Calendar APIs (measured over 7-day window)
+    2. ✅ **OAuth Flow Validation**: Test OAuth 2.0 authorization flow end-to-end - verify token refresh, expiration handling, and user re-authorization prompts
+    3. ✅ **Webhook Confirmation**: Validate calendar event creation confirmation via webhook callbacks - update notification status to 'delivered' only after confirmation received
+    4. ✅ **Email Fallback Integration**: Test calendar API failure scenarios (timeout, 401, 503) - verify immediate email fallback with .ics attachment (per FR-032 and T062-PROD-Fallback)
+    5. ✅ **Multi-Platform Support**: Test calendar invite delivery to both DingTalk and WeChat Work users - verify correct API selection based on user preferences
+    6. ✅ **Calendar Event Format**: Validate RFC 5545 .ics file format - test event parsing in Outlook/Google Calendar/Apple Calendar for cross-platform compatibility
   - **Reference**: `docs/03-architecture/technology-decisions.md` Decision 1, `backend/claudedocs/codex-analysis-digest-fix.md` lines 96-114
 
 - [ ] T062-PROD-Fallback [P] Implement FR-032 calendar fallback logic with immediate email delivery
@@ -807,4 +955,65 @@ Stories complete and integrate independently.
     ```
   - **Reference**: `backend/claudedocs/codex-analysis-digest-fix.md` lines 115-148
 
-**Checkpoint**: After completing Phase 12, the system is production-ready with real API integrations, clean deprecation warnings, production-grade timing validation, and comprehensive Celery test coverage
+### ML & Analytics Enhancements
+
+- [ ] T-ML-01 Enhance Tender model with region and procurement_category fields (FR-035 historical win rate prerequisite)
+  - **Priority**: P1 *(elevated from P2 per analysis finding U1 - required for FR-035 explainability without specification compromise)*
+  - **Effort**: 1-2 days (schema migration + data backfill + win rate calculation implementation)
+  - **Scope**: Add structured fields to Tender model to enable per-category historical win rate calculation
+  - **Current State**: Tender model only has JSONB `project_metadata` field. ML recommender returns None for category win rate (see `backend/src/services/ml/recommender.py:319-345`)
+  - **Requirements**:
+    1. Add `region` VARCHAR(100) field to tender table (matches opportunity.region for consistency)
+    2. Add `procurement_category` VARCHAR(100) field to tender table (matches opportunity.procurement_category)
+    3. Create Alembic migration with backward compatibility (nullable fields, default extraction from project_metadata)
+    4. Implement data backfill script to extract region/category from existing JSONB metadata where reliable
+    5. Update Tender model in `backend/src/models/tender.py` with new fields
+    6. Implement `MLRecommender._calculate_category_win_rate()` to use new fields (remove None short-circuit)
+    7. Add unit tests for category win rate calculation with various sample sizes and time windows
+  - **Acceptance Criteria**:
+    1. Migration applied successfully on both dev and test databases
+    2. Existing tender records have region/procurement_category populated where extractable
+    3. New tender creation includes region/procurement_category fields
+    4. `_calculate_category_win_rate()` returns float (0.0-1.0) for categories with ≥30 samples in 180-day window
+    5. Method returns None only when insufficient sample size, not due to missing fields
+    6. Unit tests pass with 95%+ coverage for win rate calculation logic
+  - **Dependencies**: None (independent Tender model enhancement)
+  - **Downstream Impact**: Enables FR-035 historical win rate explainability in ML recommendations
+  - **Reference**: Analysis finding U1, `backend/src/services/ml/recommender.py` lines 319-345
+  - **Migration Risk**: Low (nullable fields with graceful fallback, backward compatible)
+
+- [ ] T134-ML Upgrade ML recommender with collaborative filtering + content-based hybrid model (FR-035 Phase 2 enhancement)
+  - **Priority**: P3 (Post-MVP enhancement after T-ML-01 completes)
+  - **Effort**: 5-7 days (model training pipeline + experimentation + A/B testing infrastructure)
+  - **Scope**: Replace simple keyword overlap scoring with ML model combining collaborative filtering and content-based features
+  - **Current MVP State**: Simple weighted keyword matching (title 2.0, agency 1.5, region 1.0, budget 1.0) with 3 confidence tiers
+  - **Phase 2 Requirements**:
+    1. **Collaborative Filtering**: User-opportunity interaction matrix (views, conversions, time spent) to learn user preferences
+    2. **Content-Based Features**: Opportunity embeddings from title + agency + keywords (Chinese text embeddings via sentence-transformers)
+    3. **Hybrid Model**: Weighted combination of CF and CB predictions (ensemble approach or neural network)
+    4. **Training Pipeline**: Periodic model retraining (weekly) with hyperparameter tuning (GridSearchCV or Optuna)
+    5. **A/B Testing**: Infrastructure to compare MVP vs ML model performance (click-through rate, conversion rate)
+    6. **Explainability**: SHAP values or attention weights to explain predictions (regulatory requirement per FR-035)
+    7. **Interface Preservation**: Maintain `get_recommendations()` signature for backward compatibility (per T134 design goal)
+  - **Model Architecture Options**:
+    - **Option A**: Matrix Factorization (SVD/ALS) + Content Similarity (cosine similarity on embeddings) + Weighted Average
+    - **Option B**: Two-Tower Neural Network (user tower + opportunity tower) with learned embeddings
+    - **Option C**: Transformer-based ranking model (cross-attention between user history and candidate opportunities)
+  - **Evaluation Metrics**:
+    - Offline: Precision@K, Recall@K, NDCG@K on historical data
+    - Online: CTR improvement, conversion rate lift, user engagement time
+  - **Training Data Requirements**:
+    - Minimum 1000 user-opportunity interactions (views + conversions) for reliable training
+    - 90-day interaction history for recency weighting
+  - **Dependencies**:
+    - T-ML-01 (Tender model enhancement for accurate category win rates)
+    - User interaction tracking infrastructure (opportunity views, conversion events)
+    - Model training compute resources (GPU recommended for neural network options)
+  - **Effort Breakdown**:
+    - Feature engineering: 1-2 days (user/opportunity embeddings, interaction features)
+    - Model training pipeline: 2-3 days (training loop, hyperparameter tuning, evaluation)
+    - A/B testing infrastructure: 1 day (traffic splitting, metrics logging)
+    - Production deployment: 1 day (model serving, fallback to MVP if prediction fails)
+  - **Reference**: T134 acceptance criteria #7, `backend/src/services/ml/recommender.py` interface design
+
+**Checkpoint**: After completing Phase 12, the system is production-ready with real API integrations, clean deprecation warnings, production-grade timing validation, comprehensive Celery test coverage, and enhanced ML recommendations with category-specific win rate explainability

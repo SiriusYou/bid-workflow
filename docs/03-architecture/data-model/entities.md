@@ -16,7 +16,7 @@ This document defines the complete data model for the Intelligent Bid Workflow H
 
 **Attributes**:
 - `id`: UUID, primary key
-- `source_platform`: String (enum: 'ccgp_central', 'shanghai_zfcg', 'guangdong_zfcg'), indexed
+- `source_platform`: String (enum: 'ccgp_central', 'shanghai_zfcg', 'guangdong_zfcg', 'beijing_ggzy'), indexed
 - `tender_title`: Text, full-text searchable
 - `publishing_agency`: Text
 - `budget_min`: Decimal (nullable)
@@ -26,7 +26,8 @@ This document defines the complete data model for the Intelligent Bid Workflow H
 - `deadline`: Timestamp, indexed (nullable)
 - `opportunity_url`: Text (URL)
 - `match_score`: Float (0.0-1.0), indexed for sorting
-- `status`: String (enum: 'active', 'inactive', 'converted'), indexed, default 'active'
+- `status`: String (enum: 'active', 'inactive', 'converted', 'validation_failed'), indexed, default 'active'
+- `validation_errors`: Text Array (nullable, human-readable validation failure reasons)
 - `raw_content`: JSONB (original scraped data)
 - `created_at`: Timestamp, default NOW()
 - `updated_at`: Timestamp
@@ -65,20 +66,21 @@ CREATE INDEX idx_opportunities_fulltext ON opportunities USING gin(to_tsvector('
 - `regions`: Text Array (e.g., ['Shanghai', 'Beijing'])
 - `budget_min`: Decimal (nullable)
 - `budget_max`: Decimal (nullable)
-- `tender_categories`: Text Array (nullable)
-- `notification_preferences`: JSONB
-  - `mode`: String (enum: 'realtime', 'digest', 'both'), default 'both'
-  - `digest_time`: Time (default '08:00'), only used if mode includes 'digest'
-  - `channels`: Text Array (e.g., ['email', 'im', 'inbox']), default ['email']
+- `notification_channels`: JSONB with boolean flags
+  - `dingtalk`: Boolean, default true
+  - `email`: Boolean, default true
+  - `calendar`: Boolean, default false
+- `notification_frequency`: String (enum: 'realtime', 'daily_digest', 'weekly_digest'), default 'realtime'
 - `is_active`: Boolean, default true
+- `match_count_7d`: Integer, default 0 (rolling 7-day match count for analytics)
 - `created_at`: Timestamp
-- `last_matched_at`: Timestamp (nullable, tracks last match for digest scheduling)
+- `last_matched_at`: Timestamp (nullable, tracks last match timestamp)
 
-**Validation Rules** (per FR-037):
-- `keywords` array must have at least 1 element
+**Validation Rules** (per FR-005, FR-006):
+- `keywords` array must have 1-10 elements
 - `budget_min` ≤ `budget_max` (if both provided)
-- `notification_preferences.digest_time` must be valid time format
-- `notification_preferences.channels` array must contain at least one valid channel
+- `notification_frequency` must be one of: 'realtime', 'daily_digest', 'weekly_digest'
+- At least one notification channel must be enabled (dingtalk, email, or calendar = true)
 
 **Relationships**:
 - Many-to-One with User
@@ -129,6 +131,8 @@ CREATE INDEX idx_subscription_matches_notified ON subscription_matches(notified,
 - `status`: String (enum: 'screening', 'preparation', 'review', 'submission_pending', 'submitted', 'archived'), indexed, default 'screening'
 - `assigned_bid_manager_id`: UUID, foreign key to User
 - `team_member_ids`: UUID Array (foreign keys to User)
+- `deleted_at`: Timestamp (nullable, soft delete for rollback support per FR-026)
+- `conversion_source_id`: UUID (nullable, FK → Opportunity for rollback tracking per FR-026)
 - `created_at`: Timestamp
 - `updated_at`: Timestamp
 
@@ -408,6 +412,97 @@ CREATE INDEX idx_notifications_type_channel ON notifications(notification_type, 
 
 ---
 
+### 12. Platform Poll State
+
+**Purpose**: Tracks incremental polling timestamps per platform to avoid full-scan overhead and enable delta-based aggregation.
+
+**Attributes**:
+- `id`: UUID, primary key
+- `platform`: String (enum: 'ccgp_central', 'shanghai_zfcg', 'guangdong_zfcg', 'beijing_ggzy'), unique
+- `last_successful_poll_timestamp`: Timestamp (nullable, tracks last successful poll completion)
+- `last_poll_attempt_timestamp`: Timestamp (nullable, tracks last poll attempt regardless of outcome)
+- `last_poll_status`: String (enum: 'success', 'failure', 'in_progress'), default 'success'
+- `last_poll_error`: Text (nullable, error message from last failed attempt)
+- `last_new_opportunity_timestamp`: Timestamp (nullable, publication_date of most recent opportunity discovered)
+- `poll_count_24h`: Integer, default 0 (rolling count reset daily, for monitoring)
+- `failure_count_24h`: Integer, default 0 (rolling count reset daily, for health status)
+- `created_at`: Timestamp, default NOW()
+- `updated_at`: Timestamp
+
+**Validation Rules**:
+- `platform` must be one of supported platforms
+- `last_successful_poll_timestamp` ≤ `last_poll_attempt_timestamp` (if both exist)
+- `last_poll_status` must be consistent with error field (failure requires error message)
+
+**Relationships**:
+- No direct foreign keys (reference entity for polling coordination)
+
+**Usage Pattern**:
+1. Before poll: Read `last_new_opportunity_timestamp` for platform
+2. Query platform API with `publication_date > last_new_opportunity_timestamp`
+3. After poll: Update `last_successful_poll_timestamp` and `last_new_opportunity_timestamp`
+4. On failure: Update `last_poll_attempt_timestamp`, `last_poll_status='failure'`, increment `failure_count_24h`
+
+**Indexes**:
+```sql
+CREATE UNIQUE INDEX idx_platform_poll_state_platform ON platform_poll_state(platform);
+CREATE INDEX idx_platform_poll_state_status ON platform_poll_state(last_poll_status, updated_at DESC);
+```
+
+---
+
+### 13. RPA Intervention Queue
+
+**Purpose**: Persistent storage for RPA tasks paused for manual operator intervention (2FA, CAPTCHA, etc.), complementing Redis ephemeral state.
+
+**Attributes**:
+- `id`: UUID, primary key
+- `tender_id`: Integer, indexed (bid project ID, can be -1 for pre-conversion opportunities)
+- `platform`: String (enum: 'ccgp_central', 'shanghai_zfcg', 'guangdong_zfcg', 'beijing_ggzy'), indexed
+- `step`: String (RPA step that triggered pause, e.g., 'sms_code_entry', 'captcha_challenge')
+- `input_type_required`: String (enum: 'sms_code', 'captcha_solution', 'password', 'other')
+- `paused_at`: Timestamp, default NOW(), indexed
+- `timeout_at`: Timestamp (paused_at + 180s), indexed
+- `submission_deadline`: Timestamp (nullable, for priority scoring)
+- `priority_score`: Float (0.0-1.0, calculated from timeout proximity + deadline proximity)
+- `status`: String (enum: 'active', 'timeout', 'resolved'), indexed, default 'active'
+- `operator_instructions`: Text (nullable, context for operator)
+- `screenshot_path`: Text (nullable, object storage path for UI screenshot)
+- `redis_key`: String (nullable, corresponding Redis key: `rpa_pause:{tender_id}`)
+- `resolved_at`: Timestamp (nullable)
+- `resolved_by_user_id`: UUID, foreign key to User (nullable)
+- `operator_input_type`: String (nullable, echo of input_type_required for audit)
+- `operator_notes`: Text (nullable, max 1000 chars)
+- `created_at`: Timestamp, default NOW()
+
+**Validation Rules**:
+- `timeout_at` must be exactly `paused_at + 180 seconds`
+- `status` transitions: active → (resolved|timeout)
+- If `status='resolved'`, `resolved_at` and `resolved_by_user_id` must be set
+- `priority_score` must be in range 0.0-1.0
+
+**Relationships**:
+- Many-to-One with User (operator who resolved, nullable)
+- Soft reference to Bid Project via tender_id (no FK due to pre-conversion cases)
+
+**Lifecycle**:
+1. Created when RPA worker pauses with Redis state
+2. Status='active' during 180s intervention window
+3. Operator resolves via API → status='resolved'
+4. Or timeout expires → background job sets status='timeout'
+5. Kept for 30 days for analytics, then hard deleted
+
+**Indexes**:
+```sql
+CREATE INDEX idx_rpa_intervention_tender ON rpa_intervention_queue(tender_id);
+CREATE INDEX idx_rpa_intervention_platform ON rpa_intervention_queue(platform);
+CREATE INDEX idx_rpa_intervention_status ON rpa_intervention_queue(status, paused_at DESC);
+CREATE INDEX idx_rpa_intervention_active_timeout ON rpa_intervention_queue(timeout_at) WHERE status = 'active';
+CREATE INDEX idx_rpa_intervention_priority ON rpa_intervention_queue(priority_score DESC, paused_at ASC) WHERE status = 'active';
+```
+
+---
+
 ## Data Retention & Archival
 
 **Retention Policies** (per constitution Section VI):
@@ -420,6 +515,8 @@ CREATE INDEX idx_notifications_type_channel ON notifications(notification_type, 
 | **Review Task/Comment** | Indefinite (audit) | Keep in primary DB |
 | **Audit Log Entry** | 7 years (compliance) | Partition by year, archive to append-only storage |
 | **Notification** | 90 days | Hard delete (not compliance-critical) |
+| **Platform Poll State** | Indefinite (operational) | Keep in primary DB (small table, ~4-10 rows) |
+| **RPA Intervention Queue** | 30 days | Hard delete after resolution (analytics only) |
 
 ---
 

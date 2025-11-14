@@ -124,7 +124,14 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 **Opportunity Aggregation**:
 
 - **FR-001**: System MUST aggregate tender opportunities from China Government Procurement Network (CCGP), Shanghai ZFCG, Guangdong ZFCG, and Beijing GGZY platforms on a 30-minute scheduled interval
-- **FR-002**: System MUST deduplicate opportunities across platforms using a composite hash of (normalized_title + publishing_agency + publication_date) to identify duplicates. **Title normalization rules**: Convert to lowercase, collapse multiple whitespace to single space, remove all punctuation (both English and Chinese: `（）()【】[]《》<>、，,.。;；:：!！?？`). NFKC normalization for CJK variant handling is deferred to post-MVP enhancement (see T032b)
+- **FR-002**: System MUST deduplicate opportunities across platforms using **deterministic matching** (per Constitution II: "clarity over cleverness"):
+  1. Exact title match (case-insensitive via `LOWER()`, whitespace normalized via `TRIM(regexp_replace(..., '\s+', ' '))`)
+  2. AND exact publishing agency match (case-insensitive via `LOWER()`)
+  3. AND deadline within ±24 hours
+
+  If all 3 conditions met, mark as duplicate and preserve earliest-discovered opportunity (earliest `created_at`).
+
+  **Rationale**: Deterministic algorithm avoids threshold tuning complexity, Levenshtein/fuzzy matching performance overhead, and false positive debugging. Title/agency exact matching ensures high precision while ±24 hour deadline tolerance handles minor formatting variations across platforms. NFKC normalization for CJK variant handling is deferred to post-MVP enhancement (see T032b)
 - **FR-003**: System MUST extract and store the following attributes from each opportunity: source platform, tender title, publishing agency, budget range (min/max), publication date, deadline, and source URL
 - **FR-004**: System MUST assign each opportunity a unique identifier and creation timestamp upon discovery
 - **FR-037**: System MUST reset platform_poll_state.last_new_opportunity_timestamp to NULL (triggering full scan on next poll) after 3 consecutive failed polls for a platform. This automatic failure recovery prevents data loss from extended platform issues. After successful poll following reset, timestamp updates to most recent opportunity publication_date. Manual administrator reset available via platform management dashboard.
@@ -177,21 +184,39 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 - **FR-022**: Users with "BidManager" role MUST be able to convert an opportunity to a bid project, creating a new bid_project record with opportunity metadata
 - **FR-023**: System MUST update the opportunity status to "converted" and link it to the created bid project
 - **FR-024**: System MUST prevent duplicate conversion by checking if an opportunity already has an associated bid project
+- **FR-025**: System MUST trigger post-conversion workflows when opportunity converts to bid project:
+
+  **Acceptance Criteria**:
+  1. ✅ Create calendar entries for bid deadlines: T-3 days (document preparation reminder), T-1 day (submission deadline reminder)
+  2. ✅ Assign default team members per RBAC rules: BidManager as project owner, Viewers inherited from subscription owner's team
+  3. ✅ Initialize document checklist from tender requirements (extracted from opportunity.raw_content)
+  4. ✅ All triggers complete within 5 seconds of conversion (p95 latency)
+  5. ✅ Failed triggers logged to audit_log with ERROR severity + Sentry alert for administrator intervention
+
+- **FR-026**: System MUST support conversion rollback with audit trail preservation:
+
+  **Rollback Scope**:
+  - ✅ Restore opportunity status to "new" (from "converted")
+  - ✅ Soft delete created bid project record (set `deleted_at` timestamp, preserve record for audit)
+  - ✅ Preserve notifications sent (maintain audit trail integrity per Constitution VI)
+  - ✅ Preserve conversion attempt in audit_log (actor, timestamp, rollback reason)
+
+  **Performance**: Rollback completes within 3 seconds (p95), operation is idempotent (safe to retry without side effects)
 
 **Audit & Compliance**:
 
-- **FR-025**: System MUST log all critical actions to audit_log table: opportunity_discovered, subscription_created/updated/deleted, opportunity_converted, aggregation_failed, notification_failed
-- **FR-026**: System MUST retain opportunity records for 2 years with soft delete (status="archived") for compliance
-- **FR-027**: System MUST retain subscription match records indefinitely for audit trail purposes
-- **FR-028**: System MUST track aggregation failures with platform identifier, error details, and timestamp for monitoring and alerting
+- **FR-027**: System MUST log all critical actions to audit_log table: opportunity_discovered, subscription_created/updated/deleted, opportunity_converted, aggregation_failed, notification_failed
+- **FR-028**: System MUST retain opportunity records for 2 years with soft delete (status="archived") for compliance
+- **FR-029**: System MUST retain subscription match records indefinitely for audit trail purposes
+- **FR-030**: System MUST track aggregation failures with platform identifier, error details, and timestamp for monitoring and alerting
 
 **Platform Monitoring**:
 
-- **FR-029/FR-036** *(consolidated workshop decision 2025-10-31)*: Platform health monitoring system tracks metrics from each platform via scheduled Celery task running every **60 minutes**. Each execution: (1) determines platform health status using combined metrics (HTTP response time: healthy <3s, degraded 3-10s, failing >10s; opportunity extraction success rate: healthy ≥90%, degraded 50-89%, failing <50%; HTML structure validation: healthy all selectors found, degraded partial missing, failing critical missing), platform status = worst metric state; (2) records response times, HTML validation success, and consecutive failures to `platform_health_metrics` table for real-time alerting; (3) aggregates daily metrics to `platform_health_metrics_daily` for historical analysis. Time-series storage with 90-day retention for detailed metrics, 2-year retention for daily aggregates (min/max/avg per day). Monitoring runs independently of aggregation cycles to ensure continuous tracking even during platform downtime.
+- **FR-031/FR-036** *(consolidated workshop decision 2025-10-31)*: Platform health monitoring system tracks metrics from each platform via scheduled Celery task running every **60 minutes**. Each execution: (1) determines platform health status using combined metrics (HTTP response time: healthy <3s, degraded 3-10s, failing >10s; opportunity extraction success rate: healthy ≥90%, degraded 50-89%, failing <50%; HTML structure validation: healthy all selectors found, degraded partial missing, failing critical missing), platform status = worst metric state; (2) records response times, HTML validation success, and consecutive failures to `platform_health_metrics` table for real-time alerting; (3) aggregates daily metrics to `platform_health_metrics_daily` for historical analysis. Time-series storage with 90-day retention for detailed metrics, 2-year retention for daily aggregates (min/max/avg per day). Monitoring runs independently of aggregation cycles to ensure continuous tracking even during platform downtime.
 
 **RPA Automation**:
 
-- **FR-030**: System MUST calculate RPA intervention queue priority score (0.0-1.0) using three weighted components: (1) timeout proximity = (1 - e^(-seconds_elapsed/60)) * 0.4, providing exponential urgency as 180-second timeout approaches, (2) deadline proximity = (1 - days_until_deadline/30) * 0.4 capped at 30 days, and (3) platform failure rate = (failures_24h / polls_24h) * 0.2. Total priority = timeout_component + deadline_component + failure_component.
+- **FR-032**: System MUST calculate RPA intervention queue priority score (0.0-1.0) using three weighted components: (1) timeout proximity = (1 - e^(-seconds_elapsed/60)) * 0.4, providing exponential urgency as 180-second timeout approaches, (2) deadline proximity = (1 - days_until_deadline/30) * 0.4 capped at 30 days, and (3) platform failure rate = (failures_24h / polls_24h) * 0.2. Total priority = timeout_component + deadline_component + failure_component.
 
   **Clock start definition** *(clarified 2025-10-17)*: `seconds_elapsed` begins counting from the moment `src/services/aggregation/orchestrator.py` marks the opportunity `status='validation-failed'` (after validation service detects failure per FR-031) and calls `rpa_intervention_queue.create(opportunity_id, paused_at=datetime.now())`. The orchestrator is responsible for both status transition and queue insertion. The 180-second timeout threshold represents the maximum acceptable delay before human intervention is required.
 
@@ -207,11 +232,27 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 
 **Budget Analysis**:
 
-- **FR-034** *(workshop decision 2025-10-31: rule-based MVP)*: System MUST flag budget anomalies using statistical outlier detection with **3 severity tiers**: INFO (2σ < budget < 3σ), WARNING (3σ < budget < 5σ), CRITICAL (budget > 5σ). **Category definition**: `(region, procurement_type)` tuple for grouping. **Minimum sample size**: 30 opportunities per category required for statistical validity. **Calculation**: Batch processing during daily aggregation (not real-time), using rolling 90-day historical window. **User workflow**: Budget analysis dashboard displays flagged opportunities with visual severity indicators, category distribution statistics, and dismiss/false-positive marking capability. Statistical validation ensures only categories with sufficient data trigger alerts.
+- **FR-034** *(workshop decision 2025-10-31: rule-based MVP)*: System MUST flag budget anomalies using statistical outlier detection with **3 severity tiers**: INFO (2σ < budget < 3σ, threshold: mean + 2×stddev), WARNING (3σ < budget < 5σ, threshold: mean + 3×stddev to mean + 5×stddev), CRITICAL (budget > 5σ, threshold: mean + 5×stddev). **Category definition**: `(region, procurement_type)` tuple for grouping. **Minimum sample size**: 30 opportunities per category required for statistical validity. **Calculation**: Batch processing during daily aggregation (not real-time), using rolling 90-day historical window. **User workflow**: Budget analysis dashboard displays flagged opportunities with visual severity indicators, category distribution statistics, and dismiss/false-positive marking capability. Statistical validation ensures only categories with sufficient data trigger alerts.
+
+  **Example thresholds** *(added 2025-11-13 per analysis finding U003)*: For a category with mean budget 1M CNY and stddev 200K: INFO = 1.4M-1.6M CNY (2-3σ), WARNING = 1.6M-2M CNY (3-5σ), CRITICAL = >2M CNY (>5σ). Thresholds recalculated daily as historical data grows.
 
 **ML Recommendations**:
 
-- **FR-035** *(workshop decision 2025-10-31: hybrid approach - simple scoring MVP, ML-ready interface)*: System MUST provide opportunity recommendations through clean `ml_recommender.py` interface enabling future ML model plugin without API changes. **MVP implementation**: Simple keyword overlap scoring (weighted match between subscription keywords and opportunity keywords) with **3 confidence tiers**: 0.5-0.7 "Suggested", 0.7-0.85 "Recommended", 0.85+ "Highly Recommended". **Update frequency**: After each aggregation run (30-minute intervals). **Explainability**: Display matching keywords + historical win rate in category. **Interface contract**: `get_recommendations(user_id: UUID, confidence_threshold: float = 0.7) -> List[Opportunity]` enables Phase 2 (post-MVP) trained ML model substitution without breaking callers. Each recommendation includes: confidence score, matching rationale (keyword overlap details), and scoring algorithm version. Suppress recommendations below 0.7 threshold per original requirement.
+- **FR-035** *(workshop decision 2025-10-31: rule-based MVP, ML deferred)*: System MUST provide opportunity recommendations using **rule-based priority scoring**:
+
+  **MVP Formula**: `priority_score = (keyword_overlap × 0.6) + (historical_win_rate × 0.4)`
+
+  Where:
+  - `keyword_overlap`: 0.0-1.0 (matching subscription keywords / total subscription keywords)
+  - `historical_win_rate`: 0.0-1.0 (user's win rate in this opportunity category over past 90 days, defaults to 0.3 for new categories)
+
+  **Confidence Tiers**: 0.5-0.7 "Suggested", 0.7-0.85 "Recommended", 0.85+ "Highly Recommended". Suppress recommendations below 0.7 threshold.
+
+  **Update Frequency**: After each aggregation run (30-minute intervals).
+
+  **Explainability**: Display matching keywords + historical win rate + category statistics.
+
+  **Post-MVP ML Enhancement** *(deferred to Phase 12)*: ML-based scoring requires separate specification with interface contract definition, training data requirements, A/B testing plan, and comprehensive test suite per Constitution I (Test-First Development). Current rule-based approach provides baseline for ML comparison.
 
 **RPA Authentication Challenges**:
 
@@ -239,7 +280,9 @@ A bid manager wants to convert a matched opportunity into an active bid project 
 
 - **SC-004**: Users can create and manage subscriptions in under 2 minutes (measured: average time from subscription form load to successful save ≤ 120 seconds for 90% of users)
 
-- **SC-005**: Opportunity search and filtering returns results instantly (measured: search query response time ≤ 500ms for 95% of requests, dataset size ≤ 10,000 opportunities)
+- **SC-005**: Opportunity search and filtering returns results instantly (measured: search query response time ≤ 500ms p95, dataset size ≤ 10,000 opportunities)
+
+  **Performance Target Rationale** *(clarified 2025-11-11 per analysis finding I1)*: This 500ms p95 target is intentionally more relaxed than the constitution's <200ms p95 requirement for standard API endpoints (Section IV). Search operations involve complex PostgreSQL full-text search with `to_tsvector()`, multi-column JSONB filtering, and opportunistic budget range calculations. The 500ms target balances user experience (perceived as "instant" per UX research) with implementation complexity. Standard CRUD API endpoints (GET /opportunities/:id, POST /subscriptions) MUST still meet the <200ms p95 constitutional requirement.
 
 - **SC-006**: Subscription matching completes processing all active subscriptions within 30 minutes of opportunity aggregation (measured: time from aggregation completion to all notifications queued ≤ 30 minutes for batches of ≤ 100 opportunities)
 
