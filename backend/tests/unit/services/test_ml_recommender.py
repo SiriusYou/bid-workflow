@@ -769,3 +769,281 @@ class TestRecommendationSuppression:
         assert rec["confidence_score"] >= 0.7, (
             f"Expected score >= 0.7, got {rec['confidence_score']}"
         )
+
+
+class TestFR035FormulaValidation:
+    """Test FR-035 formula implementation and win rate integration (Codex feedback).
+
+    FR-035 Specification (spec.md lines 241-255):
+    priority_score = (keyword_overlap × 0.6) + (historical_win_rate × 0.4)
+
+    CURRENT STATUS: Tests document expected behavior for T-ML-01 (Phase 12).
+    - MVP implementation uses keyword-only scoring (recommender.py:210-291)
+    - Historical win rate calculation blocked by missing Tender fields
+    - Tests verify payload structure and prepare for formula implementation
+
+    These tests address Codex feedback:
+    - Medium issue: Tests lock in keyword-only scoring without validating FR-035 formula
+    - Solution: Add tests that verify win_rate influence and payload presence
+    """
+
+    @pytest.mark.asyncio
+    async def test_category_win_rate_present_in_payload(
+        self,
+        recommender_with_fixed_win_rate,
+        db_session,
+        test_user_id,
+        base_opportunity_data,
+        base_subscription_data,
+    ):
+        """Test that category_win_rate appears in recommendation payload.
+
+        Validates:
+        - category_win_rate field exists in recommendation dict
+        - Value matches mocked win_rate (0.3 for new categories)
+        - Payload structure supports FR-035 formula implementation
+
+        Reference: recommender.py:158 - "category_win_rate": win_rate
+        """
+        # Create subscription and opportunity
+        sub_data = base_subscription_data.copy()
+        sub_data["keywords"] = ["测试"]
+        await create_subscription(db_session, sub_data)
+
+        opp_data = base_opportunity_data.copy()
+        opp_data["tender_title"] = "测试项目"
+        opp_data["deduplication_hash"] = f"win_rate_payload_test_{uuid4().hex[:8]}"
+        await create_opportunity(db_session, opp_data)
+
+        # Get recommendations
+        recommendations = await recommender_with_fixed_win_rate.get_recommendations(
+            user_id=test_user_id,
+            confidence_threshold=0.5
+        )
+
+        assert len(recommendations) > 0, "Expected at least one recommendation"
+        rec = recommendations[0]
+
+        # Verify category_win_rate exists
+        assert "category_win_rate" in rec, (
+            "category_win_rate missing from recommendation payload"
+        )
+
+        # Verify value matches mocked win_rate
+        assert rec["category_win_rate"] == 0.3, (
+            f"Expected mocked win_rate=0.3, got {rec['category_win_rate']}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.xfail(
+        reason="BLOCKER: T-ML-01 not implemented - win_rate doesn't influence confidence_score yet",
+        strict=True
+    )
+    async def test_win_rate_influences_confidence_score(
+        self,
+        db_session,
+        test_user_id,
+        base_opportunity_data,
+        base_subscription_data,
+        monkeypatch,
+    ):
+        """Test that higher win_rate produces higher confidence_score (FR-035 formula).
+
+        FR-035 Formula: priority_score = (keyword_overlap × 0.6) + (win_rate × 0.4)
+
+        Test Strategy:
+        - Create identical opportunities and subscriptions
+        - Use two different mocked win rates: 0.3 (low) vs 0.7 (high)
+        - Assert that score_high > score_low
+        - Verify the delta matches expected formula: Δ = (0.7 - 0.3) × 0.4 = 0.16
+
+        EXPECTED FAILURE: Current implementation (recommender.py:210-291) uses
+        keyword-only scoring. Win rate is stored but not blended into confidence_score.
+
+        This test will PASS when T-ML-01 (Phase 12) implements:
+        - Historical win rate calculation from Tender model
+        - FR-035 formula blending keyword_overlap and win_rate
+        """
+        # Create subscription
+        sub_data = base_subscription_data.copy()
+        sub_data["keywords"] = ["软件"]
+        sub_data["regions"] = ["北京市"]
+        await create_subscription(db_session, sub_data)
+
+        # Create opportunity with 50% keyword overlap
+        # (title match only, no agency/region/budget match)
+        opp_data = base_opportunity_data.copy()
+        opp_data["tender_title"] = "软件开发项目"  # Title match
+        opp_data["publishing_agency"] = "其他机构"  # No match
+        opp_data["region"] = "上海市"  # No match
+        opp_data["budget_max"] = Decimal("5000000")  # Outside range
+        opp_data["deduplication_hash"] = f"win_rate_influence_test_{uuid4().hex[:8]}"
+        await create_opportunity(db_session, opp_data)
+
+        # Test 1: Low win rate (0.3)
+        recommender_low = MLRecommender(db_session)
+
+        async def mock_win_rate_low(region, procurement_type):
+            return 0.3
+
+        monkeypatch.setattr(
+            recommender_low,
+            '_calculate_category_win_rate',
+            mock_win_rate_low
+        )
+
+        recommendations_low = await recommender_low.get_recommendations(
+            user_id=test_user_id,
+            confidence_threshold=0.0  # Include all matches
+        )
+
+        assert len(recommendations_low) > 0, "Expected recommendation with low win rate"
+        score_low = recommendations_low[0]["confidence_score"]
+
+        # Test 2: High win rate (0.7)
+        recommender_high = MLRecommender(db_session)
+
+        async def mock_win_rate_high(region, procurement_type):
+            return 0.7
+
+        monkeypatch.setattr(
+            recommender_high,
+            '_calculate_category_win_rate',
+            mock_win_rate_high
+        )
+
+        recommendations_high = await recommender_high.get_recommendations(
+            user_id=test_user_id,
+            confidence_threshold=0.0
+        )
+
+        assert len(recommendations_high) > 0, "Expected recommendation with high win rate"
+        score_high = recommendations_high[0]["confidence_score"]
+
+        # FR-035 validation: Higher win_rate should produce higher score
+        assert score_high > score_low, (
+            f"Expected score_high ({score_high}) > score_low ({score_low}) "
+            "when win_rate increases from 0.3 to 0.7"
+        )
+
+        # Verify delta matches FR-035 formula
+        # Formula: score = (keyword_overlap × 0.6) + (win_rate × 0.4)
+        # Delta: Δscore = Δwin_rate × 0.4 = (0.7 - 0.3) × 0.4 = 0.16
+        expected_delta = (0.7 - 0.3) * 0.4
+        actual_delta = score_high - score_low
+
+        assert abs(actual_delta - expected_delta) < 0.01, (
+            f"Expected delta ~{expected_delta} (FR-035 formula), got {actual_delta}"
+        )
+
+
+class TestConfidenceTierThroughPublicAPI:
+    """Test confidence tier classification through public API (Codex feedback).
+
+    REFACTORED: Uses get_recommendations() instead of _classify_confidence_tier()
+    to make tests resilient to internal refactoring.
+
+    Original issue (Codex Low): TestConfidenceTierBoundaryPrecision calls private
+    method directly, making tests brittle if method is renamed or refactored.
+
+    Solution: Craft opportunities with specific keyword overlap patterns to produce
+    exact confidence scores, then verify tier classification through public API.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keyword_pattern,expected_score,expected_tier_str", [
+        # 0% match: 0.0/5.5 = 0.0 (suppressed, no tier)
+        ("no_match", 0.0, None),
+        # Title only: 2.0/5.5 = 0.364 (below 0.5, suppressed)
+        ("title_only", 0.364, None),
+        # Title + Agency: 3.5/5.5 = 0.636 (SUGGESTED: 0.5-0.7)
+        ("title_agency", 0.636, "suggested"),
+        # Title + Agency + Region: 4.5/5.5 = 0.818 (RECOMMENDED: 0.7-0.85)
+        ("title_agency_region", 0.818, "recommended"),
+        # All matches: 5.5/5.5 = 1.0 (HIGHLY_RECOMMENDED: >= 0.85)
+        ("all_matches", 1.0, "highly_recommended"),
+    ])
+    async def test_tier_classification_through_public_api(
+        self,
+        recommender_with_fixed_win_rate,
+        db_session,
+        test_user_id,
+        base_opportunity_data,
+        base_subscription_data,
+        keyword_pattern,
+        expected_score,
+        expected_tier_str,
+    ):
+        """Test tier classification using public API instead of private method.
+
+        Validates:
+        - Tier boundaries: 0.5 (SUGGESTED), 0.7 (RECOMMENDED), 0.85 (HIGHLY_RECOMMENDED)
+        - Suppression threshold: < 0.5 or custom confidence_threshold
+        - Resilient to internal refactoring of _classify_confidence_tier
+        """
+        # Create subscription
+        sub_data = base_subscription_data.copy()
+        sub_data["keywords"] = ["软件"]
+        sub_data["regions"] = ["北京市"]
+        sub_data["min_budget"] = Decimal("500000")
+        sub_data["max_budget"] = Decimal("2000000")
+        await create_subscription(db_session, sub_data)
+
+        # Create opportunity with crafted keyword overlap pattern
+        opp_data = base_opportunity_data.copy()
+        opp_data["deduplication_hash"] = f"tier_refactored_{keyword_pattern}_{uuid4().hex[:8]}"
+
+        if keyword_pattern == "no_match":
+            opp_data["tender_title"] = "无关项目"
+            opp_data["publishing_agency"] = "其他机构"
+            opp_data["region"] = "上海市"
+            opp_data["budget_max"] = Decimal("5000000")
+        elif keyword_pattern == "title_only":
+            opp_data["tender_title"] = "软件项目"  # Title match
+            opp_data["publishing_agency"] = "其他机构"
+            opp_data["region"] = "上海市"
+            opp_data["budget_max"] = Decimal("5000000")
+        elif keyword_pattern == "title_agency":
+            opp_data["tender_title"] = "软件项目"  # Title match
+            opp_data["publishing_agency"] = "软件中心"  # Agency match
+            opp_data["region"] = "上海市"
+            opp_data["budget_max"] = Decimal("5000000")
+        elif keyword_pattern == "title_agency_region":
+            opp_data["tender_title"] = "软件项目"  # Title match
+            opp_data["publishing_agency"] = "软件中心"  # Agency match
+            opp_data["region"] = "北京市"  # Region match
+            opp_data["budget_max"] = Decimal("5000000")
+        elif keyword_pattern == "all_matches":
+            opp_data["tender_title"] = "软件项目"  # Title match
+            opp_data["publishing_agency"] = "软件中心"  # Agency match
+            opp_data["region"] = "北京市"  # Region match
+            opp_data["budget_max"] = Decimal("1000000")  # Budget match
+
+        await create_opportunity(db_session, opp_data)
+
+        # Get recommendations with low threshold to include all tiers
+        recommendations = await recommender_with_fixed_win_rate.get_recommendations(
+            user_id=test_user_id,
+            confidence_threshold=0.0
+        )
+
+        # Should always have at least one recommendation (threshold=0.0 includes all)
+        assert len(recommendations) > 0, f"Expected recommendation for {keyword_pattern}"
+        rec = recommendations[0]
+
+        # Verify confidence score matches expected
+        assert abs(rec["confidence_score"] - expected_score) < 0.01, (
+            f"Expected score ~{expected_score}, got {rec['confidence_score']}"
+        )
+
+        if expected_tier_str is None:
+            # Scores < 0.5 should have tier=None (below threshold)
+            assert rec["confidence_tier"] is None, (
+                f"Expected tier=None for score {expected_score}, got {rec['confidence_tier']}"
+            )
+        else:
+            # Scores >= 0.5 should have proper tier classification
+            assert rec["confidence_tier"] is not None, "Expected tier, got None"
+            assert rec["confidence_tier"].value == expected_tier_str, (
+                f"Expected tier '{expected_tier_str}', got '{rec['confidence_tier'].value}'"
+            )
