@@ -312,6 +312,17 @@
   - Multi-filter combinations (platform + budget + date + keyword)
   - Pagination query performance (<200ms with 10K opportunities)
   - Edge cases: empty results, boundary conditions, special characters
+- [ ] T090b [US5] Add validation status filter to OpportunityDashboard page (FR-031 validation badge filtering - added 2025-11-11 per analysis finding M001)
+  - **ACCEPTANCE CRITERIA**:
+    1. Add "Validation Status" dropdown filter to OpportunityDashboard with options: All / Valid / Failed
+    2. Filter logic: "Valid" shows `status != 'validation_failed'`, "Failed" shows `status = 'validation_failed'`
+    3. Display ValidationBadge component in OpportunityTable for opportunities with validation errors (reuse T099 component)
+    4. Filter updates URL query params (`?validation_status=valid|failed`) for deep linking
+    5. Filter persists across page navigation and refreshes
+    6. Add backend query parameter support in GET `/v1/opportunities` endpoint
+  - **EFFORT ESTIMATE**: 0.5 days
+  - **DEPENDENCIES**: T099 (ValidationBadge component)
+  - **REFERENCE**: FR-031, analysis finding M001
 
 **Checkpoint**: User Story 5 complete - full opportunity browsing and search capability
 
@@ -348,7 +359,7 @@
 - [X] T100 [US6] Add audit logging for opportunity conversions (opportunity_converted event with tender_id)
 
 **Post-Conversion Workflows** *(added 2025-11-13 per FR-025)*:
-- [ ] T100A [US6] Implement post-conversion trigger coordinator in `backend/src/services/opportunity/conversion_triggers.py`
+- [X] T100A [US6] Implement post-conversion trigger coordinator in `backend/src/services/opportunity/conversion_triggers.py`
   - **ACCEPTANCE CRITERIA**:
     1. ✅ Create calendar entries (deadline T-3d, T-1d) via `NotificationService.create_calendar_invite()`
     2. ✅ Assign default team members (BidManager + viewers from subscription owner's team) via `RBACService.assign_default_team()`
@@ -357,14 +368,14 @@
     5. ✅ Trigger failures NON-BLOCKING (conversion succeeds, errors logged for administrator review)
   - **DEPENDS ON**: T093 (conversion service implementation)
 
-- [ ] T100B [P] [US6] Write contract tests for post-conversion triggers in `backend/tests/contract/test_conversion_triggers.py`
+- [X] T100B [P] [US6] Write contract tests for post-conversion triggers in `backend/tests/contract/test_conversion_triggers.py`
   - Test calendar creation, team assignment, checklist initialization
   - Mock NotificationService, RBACService to isolate trigger logic
   - Test failure scenarios (trigger fails but conversion succeeds)
   - **DEPENDS ON**: T100A
 
 **Conversion Rollback** *(added 2025-11-13 per FR-026)*:
-- [ ] T100C [US6] Implement conversion rollback in `backend/src/services/opportunity/converter.py::rollback_conversion()`
+- [X] T100C [US6] Implement conversion rollback in `backend/src/services/opportunity/converter.py::rollback_conversion()`
   - **ACCEPTANCE CRITERIA**:
     1. ✅ Soft delete bid_project (set `deleted_at`, preserve record for audit)
     2. ✅ Restore opportunity status → "new"
@@ -513,6 +524,11 @@
   - test_deduplication.py (md5 composite hash logic per FR-002)
   - test_priority_scoring.py (FR-030 exponential urgency formula)
   - test_match_rate.py (FR-033 time-window calculation)
+  - test_ml_recommender_formula.py (FR-035 priority score formula: `(keyword_overlap × 0.6) + (historical_win_rate × 0.4)` - added 2025-11-11 per analysis finding C001)
+    * Test keyword overlap calculation edge cases (0%, 50%, 100% match)
+    * Test historical win rate integration with default fallback (0.3 for new categories)
+    * Test confidence tier thresholds (0.5-0.7 Suggested, 0.7-0.85 Recommended, 0.85+ Highly Recommended)
+    * Test score suppression below 0.7 threshold per FR-035
 - [ ] T128 [P] Add E2E Playwright tests for critical user journeys in `frontend/tests/e2e/`
 - [ ] T129 [P] Update API documentation with final endpoint changes in `docs/06-delivery/api/openapi-spec.yaml`
 - [ ] T130 [P] Security hardening: input validation, SQL injection prevention, XSS protection
