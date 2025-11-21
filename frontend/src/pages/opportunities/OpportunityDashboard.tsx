@@ -17,6 +17,7 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Typography,
   Card,
@@ -32,6 +33,7 @@ import {
 } from 'antd';
 import { SearchOutlined, FilterOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import OpportunityTable from '../../components/OpportunityTable';
 import ConversionModal from '../../components/ConversionModal';
 import {
@@ -76,6 +78,9 @@ const VALIDATION_STATUS_OPTIONS = [
 ];
 
 export default function OpportunityDashboard() {
+  // T090b: URL search params for deep linking and state persistence
+  const [searchParams, setSearchParams] = useSearchParams();
+
   // State for opportunity data
   const [data, setData] = useState<OpportunityListResponse>({
     items: [],
@@ -83,18 +88,35 @@ export default function OpportunityDashboard() {
   });
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Filter state (T089, T090, T090b)
-  const [keyword, setKeyword] = useState<string>('');
-  const [platform, setPlatform] = useState<string | undefined>(undefined);
-  const [status, setStatus] = useState<string | undefined>(undefined);
-  const [validationStatus, setValidationStatus] = useState<string>('all'); // T090b: FR-031 validation filter
-  const [budgetMin, setBudgetMin] = useState<number | undefined>(undefined);
-  const [budgetMax, setBudgetMax] = useState<number | undefined>(undefined);
-  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  // Filter state (T089, T090, T090b) - initialized from URL params
+  const [keyword, setKeyword] = useState<string>(searchParams.get('keyword') || '');
+  const [platform, setPlatform] = useState<string | undefined>(searchParams.get('platform') || undefined);
+  const [status, setStatus] = useState<string | undefined>(searchParams.get('status') || undefined);
+  const [validationStatus, setValidationStatus] = useState<string>(
+    searchParams.get('validation_status') || 'all'
+  ); // T090b: FR-031 validation filter with URL sync
+  const [budgetMin, setBudgetMin] = useState<number | undefined>(
+    searchParams.get('budget_min') ? Number(searchParams.get('budget_min')) : undefined
+  );
+  const [budgetMax, setBudgetMax] = useState<number | undefined>(
+    searchParams.get('budget_max') ? Number(searchParams.get('budget_max')) : undefined
+  );
+  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(() => {
+    const dateFrom = searchParams.get('date_from');
+    const dateTo = searchParams.get('date_to');
+    if (dateFrom && dateTo) {
+      return [dayjs(dateFrom), dayjs(dateTo)];
+    }
+    return null;
+  });
 
   // Pagination state
-  const [page, setPage] = useState<number>(1);
-  const [pageSize, setPageSize] = useState<number>(20);
+  const [page, setPage] = useState<number>(
+    searchParams.get('page') ? Number(searchParams.get('page')) : 1
+  );
+  const [pageSize, setPageSize] = useState<number>(
+    searchParams.get('limit') ? Number(searchParams.get('limit')) : 20
+  );
 
   // Debounce timer for keyword search (T089)
   const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
@@ -103,6 +125,30 @@ export default function OpportunityDashboard() {
   const [showConversionModal, setShowConversionModal] = useState<boolean>(false);
   const [selectedOpportunity, setSelectedOpportunity] = useState<OpportunitySummary | null>(null);
   const [converting, setConverting] = useState<boolean>(false);
+
+  /**
+   * T090b: Sync filter state to URL query parameters for deep linking
+   * Enables shareable filtered views and state persistence across reloads
+   */
+  useEffect(() => {
+    const params = new URLSearchParams();
+
+    // Only add non-default/non-empty values to keep URL clean
+    if (keyword) params.set('keyword', keyword);
+    if (platform) params.set('platform', platform);
+    if (status) params.set('status', status);
+    if (validationStatus && validationStatus !== 'all') params.set('validation_status', validationStatus);
+    if (budgetMin !== undefined) params.set('budget_min', budgetMin.toString());
+    if (budgetMax !== undefined) params.set('budget_max', budgetMax.toString());
+    if (dateRange && dateRange[0] && dateRange[1]) {
+      params.set('date_from', dateRange[0].format('YYYY-MM-DD'));
+      params.set('date_to', dateRange[1].format('YYYY-MM-DD'));
+    }
+    if (page !== 1) params.set('page', page.toString());
+    if (pageSize !== 20) params.set('limit', pageSize.toString());
+
+    setSearchParams(params, { replace: true });
+  }, [keyword, platform, status, validationStatus, budgetMin, budgetMax, dateRange, page, pageSize, setSearchParams]);
 
   /**
    * Fetch opportunities with current filters
