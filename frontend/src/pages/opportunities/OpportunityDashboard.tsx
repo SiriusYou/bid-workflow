@@ -89,34 +89,17 @@ export default function OpportunityDashboard() {
   const [loading, setLoading] = useState<boolean>(false);
 
   // Filter state (T089, T090, T090b) - initialized from URL params
-  const [keyword, setKeyword] = useState<string>(searchParams.get('keyword') || '');
-  const [platform, setPlatform] = useState<string | undefined>(searchParams.get('platform') || undefined);
-  const [status, setStatus] = useState<string | undefined>(searchParams.get('status') || undefined);
-  const [validationStatus, setValidationStatus] = useState<string>(
-    searchParams.get('validation_status') || 'all'
-  ); // T090b: FR-031 validation filter with URL sync
-  const [budgetMin, setBudgetMin] = useState<number | undefined>(
-    searchParams.get('budget_min') ? Number(searchParams.get('budget_min')) : undefined
-  );
-  const [budgetMax, setBudgetMax] = useState<number | undefined>(
-    searchParams.get('budget_max') ? Number(searchParams.get('budget_max')) : undefined
-  );
-  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(() => {
-    const dateFrom = searchParams.get('date_from');
-    const dateTo = searchParams.get('date_to');
-    if (dateFrom && dateTo) {
-      return [dayjs(dateFrom), dayjs(dateTo)];
-    }
-    return null;
-  });
+  const [keyword, setKeyword] = useState<string>('');
+  const [platform, setPlatform] = useState<string | undefined>(undefined);
+  const [status, setStatus] = useState<string | undefined>(undefined);
+  const [validationStatus, setValidationStatus] = useState<string>('all'); // T090b: FR-031 validation filter with URL sync
+  const [budgetMin, setBudgetMin] = useState<number | undefined>(undefined);
+  const [budgetMax, setBudgetMax] = useState<number | undefined>(undefined);
+  const [dateRange, setDateRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   // Pagination state
-  const [page, setPage] = useState<number>(
-    searchParams.get('page') ? Number(searchParams.get('page')) : 1
-  );
-  const [pageSize, setPageSize] = useState<number>(
-    searchParams.get('limit') ? Number(searchParams.get('limit')) : 20
-  );
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(20);
 
   // Debounce timer for keyword search (T089)
   const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
@@ -127,8 +110,60 @@ export default function OpportunityDashboard() {
   const [converting, setConverting] = useState<boolean>(false);
 
   /**
-   * T090b: Sync filter state to URL query parameters for deep linking
-   * Enables shareable filtered views and state persistence across reloads
+   * Bi-directional URL sync: Read URL params and update state
+   * Handles browser back/forward navigation and external deep links
+   *
+   * FIX: Codex Medium Issue - URL changes now sync back to state
+   * FIX: Codex Low Issue - Single-ended date filters now supported
+   */
+  useEffect(() => {
+    // Read URL params
+    const urlKeyword = searchParams.get('keyword') || '';
+    const urlPlatform = searchParams.get('platform') || undefined;
+    const urlStatus = searchParams.get('status') || undefined;
+    const urlValidationStatus = searchParams.get('validation_status') || 'all';
+    const urlBudgetMin = searchParams.get('budget_min') ? Number(searchParams.get('budget_min')) : undefined;
+    const urlBudgetMax = searchParams.get('budget_max') ? Number(searchParams.get('budget_max')) : undefined;
+    const urlPage = searchParams.get('page') ? Number(searchParams.get('page')) : 1;
+    const urlPageSize = searchParams.get('limit') ? Number(searchParams.get('limit')) : 20;
+
+    // Handle date range - support single-ended dates (FIX: Codex Low Issue)
+    const dateFrom = searchParams.get('date_from');
+    const dateTo = searchParams.get('date_to');
+    let urlDateRange: [Dayjs | null, Dayjs | null] | null = null;
+
+    if (dateFrom || dateTo) {
+      // Support single-ended date filters
+      urlDateRange = [
+        dateFrom ? dayjs(dateFrom) : null,
+        dateTo ? dayjs(dateTo) : null
+      ];
+    }
+
+    // Update state from URL (only if different to avoid infinite loops)
+    if (keyword !== urlKeyword) setKeyword(urlKeyword);
+    if (platform !== urlPlatform) setPlatform(urlPlatform);
+    if (status !== urlStatus) setStatus(urlStatus);
+    if (validationStatus !== urlValidationStatus) setValidationStatus(urlValidationStatus);
+    if (budgetMin !== urlBudgetMin) setBudgetMin(urlBudgetMin);
+    if (budgetMax !== urlBudgetMax) setBudgetMax(urlBudgetMax);
+    if (page !== urlPage) setPage(urlPage);
+    if (pageSize !== urlPageSize) setPageSize(urlPageSize);
+
+    // Date range comparison requires special handling
+    const currentDateFrom = dateRange?.[0]?.format('YYYY-MM-DD');
+    const currentDateTo = dateRange?.[1]?.format('YYYY-MM-DD');
+    const urlDateFrom = urlDateRange?.[0]?.format('YYYY-MM-DD');
+    const urlDateTo = urlDateRange?.[1]?.format('YYYY-MM-DD');
+
+    if (currentDateFrom !== urlDateFrom || currentDateTo !== urlDateTo) {
+      setDateRange(urlDateRange);
+    }
+  }, [searchParams]); // Only depend on searchParams to sync URL → state
+
+  /**
+   * Sync filter state to URL query parameters
+   * Write state changes back to URL for deep linking
    */
   useEffect(() => {
     const params = new URLSearchParams();
@@ -140,10 +175,13 @@ export default function OpportunityDashboard() {
     if (validationStatus && validationStatus !== 'all') params.set('validation_status', validationStatus);
     if (budgetMin !== undefined) params.set('budget_min', budgetMin.toString());
     if (budgetMax !== undefined) params.set('budget_max', budgetMax.toString());
-    if (dateRange && dateRange[0] && dateRange[1]) {
-      params.set('date_from', dateRange[0].format('YYYY-MM-DD'));
-      params.set('date_to', dateRange[1].format('YYYY-MM-DD'));
+
+    // Support single-ended date filters (FIX: Codex Low Issue)
+    if (dateRange) {
+      if (dateRange[0]) params.set('date_from', dateRange[0].format('YYYY-MM-DD'));
+      if (dateRange[1]) params.set('date_to', dateRange[1].format('YYYY-MM-DD'));
     }
+
     if (page !== 1) params.set('page', page.toString());
     if (pageSize !== 20) params.set('limit', pageSize.toString());
 
@@ -191,10 +229,10 @@ export default function OpportunityDashboard() {
         filters.budget_max = budgetMax;
       }
 
-      // Apply date range filter (FR-020)
-      if (dateRange && dateRange[0] && dateRange[1]) {
-        filters.date_from = dateRange[0].format('YYYY-MM-DD');
-        filters.date_to = dateRange[1].format('YYYY-MM-DD');
+      // Apply date range filter (FR-020) - support single-ended dates
+      if (dateRange) {
+        if (dateRange[0]) filters.date_from = dateRange[0].format('YYYY-MM-DD');
+        if (dateRange[1]) filters.date_to = dateRange[1].format('YYYY-MM-DD');
       }
 
       const response = await opportunityService.listOpportunities(filters);
