@@ -5,11 +5,13 @@ testpaths = ["tests"]
 python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "contract: Platform API contract tests",
     "integration: Integration tests requiring multiple components",
     "unit: Unit tests for isolated logic",
-    "e2e: End-to-end tests with Playwright"
+    "e2e: End-to-end tests with Playwright (deselect with '-m \"not e2e\"')",
+    "smoke: Critical smoke tests subset for CI/CD (run with '-m smoke')"
 ]
 
 [tool.coverage.run]
