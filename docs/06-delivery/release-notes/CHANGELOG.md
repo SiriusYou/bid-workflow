@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### 功能 (Features)
+
+#### 新增 (Added)
+- **T090b: 验证状态筛选器** (Validation Status Filter)
+  - 新增 `validation_status` 查询参数：`valid` (排除 validation_failed) / `failed` (仅 validation_failed)
+  - 独立于 `status` 筛选器，可组合使用（FR-031）
+  - 前端：OpportunityDashboard 新增"验证状态"下拉筛选
+  - 后端：GET `/v1/opportunities?validation_status=...` 支持
+  - URL 深度链接：筛选状态同步至查询参数 (`?validation_status=valid|failed`)
+  - 测试覆盖：集成测试 + 合约测试（5 个场景）
+
 ### 治理 (Governance)
 
 #### 新增 (Added)

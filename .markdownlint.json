@@ -1,8 +1,15 @@
 {
-  "MD013": {
-    "line_length": 150
-  },
+  "$comment": "Line-length (MD013) disabled: spec/doc prose benefits from unbroken lines; tables/code already excluded",
+  "MD013": false,
   "MD032": true,
   "MD012": false,
-  "MD026": false
+  "MD026": false,
+  "MD060": false,
+  "MD024": {
+    "siblings_only": true
+  },
+  "MD036": false,
+  "MD033": {
+    "allowed_elements": ["br"]
+  }
 }

@@ -1,0 +1,424 @@
+openapi: 3.1.0
+info:
+  title: Opportunity Management API
+  version: 1.0.0
+  description: |
+    API for opportunity aggregation, search, and retrieval.
+
+    **Service Boundary**: Opportunity Management (Service 1)
+    **Authentication**: Bearer token (JWT) required for all endpoints
+    **RBAC**: BidManager or Viewer role minimum
+
+servers:
+  - url: https://api.bid-workflow.example.com/v1
+    description: Production
+  - url: http://localhost:8000/v1
+    description: Local development
+
+paths:
+  /opportunities:
+    get:
+      operationId: listOpportunities
+      summary: List opportunities with pagination and filters
+      description: |
+        Returns paginated list of opportunities with optional keyword/region/platform filters.
+
+        **Performance Target**: <200ms p95 response time (per constitution)
+        **SLA**: Supports 24h screening workflow
+      tags:
+        - Opportunities
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: keyword
+          in: query
+          description: Full-text search keyword (Chinese/English supported)
+          required: false
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+            example: "软件开发"
+        - name: region
+          in: query
+          description: Geographic region filter (省/市 level)
+          required: false
+          schema:
+            type: string
+            example: "上海市"
+        - name: platform
+          in: query
+          description: Source platform filter
+          required: false
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        - name: status
+          in: query
+          description: Opportunity lifecycle status filter
+          required: false
+          schema:
+            type: string
+            enum: [active, inactive, converted, validation_failed]
+            default: active
+        - name: min_budget
+          in: query
+          description: Minimum budget filter (CNY)
+          required: false
+          schema:
+            type: number
+            format: float
+            minimum: 0
+        - name: max_budget
+          in: query
+          description: Maximum budget filter (CNY)
+          required: false
+          schema:
+            type: number
+            format: float
+            minimum: 0
+        - name: publication_date_start
+          in: query
+          description: Publication date range start (ISO 8601)
+          required: false
+          schema:
+            type: string
+            format: date-time
+            example: "2025-10-01T00:00:00Z"
+        - name: publication_date_end
+          in: query
+          description: Publication date range end (ISO 8601)
+          required: false
+          schema:
+            type: string
+            format: date-time
+            example: "2025-10-31T23:59:59Z"
+        - name: limit
+          in: query
+          description: Page size (max 100)
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Pagination offset
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful response with paginated opportunities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpportunityListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /opportunities/{id}:
+    get:
+      operationId: getOpportunity
+      summary: Retrieve single opportunity by ID
+      description: Returns detailed opportunity information including raw_content JSONB
+      tags:
+        - Opportunities
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Opportunity UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpportunityDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /opportunities/{id}/validation-errors:
+    get:
+      operationId: getValidationErrors
+      summary: Retrieve validation errors for opportunity
+      description: |
+        Returns detailed validation failure reasons (FR-031).
+        Only applicable for opportunities with status=validation_failed.
+      tags:
+        - Opportunities
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          description: Opportunity UUID
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Validation errors list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  opportunity_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [validation_failed]
+                  validation_errors:
+                    type: array
+                    items:
+                      type: string
+                    description: Array of human-readable validation failure reasons
+                    example:
+                      - "missing deadline"
+                      - "invalid budget format"
+                      - "HTML structure mismatch"
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '400':
+          description: Opportunity does not have validation failures
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    OpportunityListResponse:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OpportunitySummary'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    OpportunitySummary:
+      type: object
+      required: [id, source_platform, tender_title, publication_date, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique opportunity identifier
+        source_platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+          description: Source platform (4-platform baseline per FR-001)
+        tender_title:
+          type: string
+          description: Tender title
+        publishing_agency:
+          type: string
+          nullable: true
+          description: Publishing agency name
+        budget_min:
+          type: number
+          format: float
+          nullable: true
+          description: Minimum budget estimate (CNY)
+        budget_max:
+          type: number
+          format: float
+          nullable: true
+          description: Maximum budget estimate (CNY)
+        publication_date:
+          type: string
+          format: date-time
+          description: Publication timestamp
+        deadline:
+          type: string
+          format: date-time
+          nullable: true
+          description: Submission deadline
+        opportunity_url:
+          type: string
+          format: uri
+          description: Source platform URL
+        match_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          nullable: true
+          description: ML recommendation confidence (FR-035)
+        status:
+          type: string
+          enum: [active, inactive, converted, validation_failed]
+          description: Lifecycle status
+        has_validation_errors:
+          type: boolean
+          description: True if validation_errors array is non-empty (FR-031)
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    OpportunityDetail:
+      allOf:
+        - $ref: '#/components/schemas/OpportunitySummary'
+        - type: object
+          properties:
+            validation_errors:
+              type: array
+              items:
+                type: string
+              nullable: true
+              description: Validation failure reasons (FR-031)
+            raw_content:
+              type: object
+              additionalProperties: true
+              nullable: true
+              description: Original platform data (JSONB)
+            converted_to_tender_id:
+              type: integer
+              nullable: true
+              description: Links to internal tender (User Story 6)
+
+    Pagination:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          description: Total number of matching opportunities
+          example: 1547
+        limit:
+          type: integer
+          description: Page size
+          example: 20
+        offset:
+          type: integer
+          description: Current offset
+          example: 0
+        has_next:
+          type: boolean
+          description: True if more results available
+        has_prev:
+          type: boolean
+          description: True if previous page exists
+
+    ErrorResponse:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+          description: Machine-readable error code
+          example: "VALIDATION_ERROR"
+        message:
+          type: string
+          description: Human-readable error message
+          example: "Invalid query parameter: keyword must be at least 2 characters"
+        details:
+          type: object
+          additionalProperties: true
+          description: Additional error context
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "VALIDATION_ERROR"
+            message: "Invalid query parameter"
+            details:
+              field: "keyword"
+              constraint: "minLength: 2"
+
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "UNAUTHORIZED"
+            message: "Bearer token missing or invalid"
+
+    Forbidden:
+      description: Insufficient permissions (RBAC enforcement)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "FORBIDDEN"
+            message: "BidManager or Viewer role required"
+
+    NotFound:
+      description: Opportunity not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "NOT_FOUND"
+            message: "Opportunity with id '123e4567-e89b-12d3-a456-426614174000' not found"
+
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "RATE_LIMIT_EXCEEDED"
+            message: "Too many requests. Retry after 60 seconds"
+      headers:
+        Retry-After:
+          description: Seconds until rate limit resets
+          schema:
+            type: integer
+            example: 60
+
+    InternalServerError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error_code: "INTERNAL_SERVER_ERROR"
+            message: "An unexpected error occurred"

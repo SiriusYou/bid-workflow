@@ -37,6 +37,10 @@ tags:
     description: Parallel review workflows and approval gates (FR-023 to FR-032)
   - name: Notifications
     description: Notification inbox and preferences
+  - name: Monitoring
+    description: Platform health monitoring and operational metrics
+  - name: RPA
+    description: RPA automation operations and intervention queue management
   - name: Audit
     description: Audit log access for compliance
 
@@ -59,13 +63,13 @@ paths:
           description: Filter by source platform
           schema:
             type: string
-            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg]
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
         - name: status
           in: query
           description: Filter by opportunity status
           schema:
             type: string
-            enum: [active, inactive, converted]
+            enum: [active, inactive, converted, validation_failed]
             default: active
         - name: budget_min
           in: query
@@ -286,6 +290,34 @@ paths:
       responses:
         '204':
           description: Subscription deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /subscriptions/{subscription_id}/analytics:
+    get:
+      tags: [Subscriptions]
+      summary: Get subscription performance analytics
+      description: |
+        Returns performance metrics for a subscription including match counts, conversion rates,
+        noise ratio, top-performing keywords, and optimization recommendations.
+        Supports Executive persona's need for data-driven subscription tuning.
+      operationId: getSubscriptionAnalytics
+      parameters:
+        - $ref: '#/components/parameters/SubscriptionId'
+        - name: period
+          in: query
+          description: Analysis time period (FR-033: 7-day rolling window default)
+          schema:
+            type: string
+            enum: [7d, 30d, 90d]
+            default: 7d
+      responses:
+        '200':
+          description: Analytics data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionAnalytics'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -745,6 +777,204 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReviewComment'
 
+  # ==================== MONITORING ====================
+
+  /monitoring/platforms:
+    get:
+      tags: [Monitoring]
+      summary: Get platform health status dashboard
+      description: |
+        Returns operational health metrics for all configured RPA platforms.
+        Supports RPA/Ops persona's need for proactive exception monitoring and intervention.
+        Includes last poll timestamps, success rates, error counts, and alert thresholds.
+      operationId: getPlatformHealthStatus
+      parameters:
+        - name: time_range
+          in: query
+          description: Time range for metrics calculation
+          schema:
+            type: string
+            enum: [1h, 6h, 24h, 7d]
+            default: 24h
+        - name: platform
+          in: query
+          description: Filter by specific platform
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+      responses:
+        '200':
+          description: Platform health metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlatformHealthStatus'
+                  summary:
+                    type: object
+                    properties:
+                      total_platforms:
+                        type: integer
+                      healthy_count:
+                        type: integer
+                      degraded_count:
+                        type: integer
+                      failing_count:
+                        type: integer
+                      overall_success_rate:
+                        type: number
+                        format: float
+                        description: Aggregate success rate across all platforms (0.0-1.0)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ==================== RPA ====================
+
+  /rpa/intervention-queue:
+    get:
+      tags: [RPA]
+      summary: List RPA tasks requiring manual intervention
+      description: |
+        Returns active RPA tasks paused for 2FA or manual operator input.
+        Sorted by deadline proximity by default to prioritize urgent tasks.
+        Supports RPA/Ops persona's need for exception handling (异常兜底).
+      operationId: getRPAInterventionQueue
+      parameters:
+        - name: sort_by
+          in: query
+          description: Sort criteria
+          schema:
+            type: string
+            enum: [deadline_proximity, paused_duration, priority_score]
+            default: deadline_proximity
+        - name: platform
+          in: query
+          description: Filter by platform
+          schema:
+            type: string
+            enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        - name: status
+          in: query
+          description: Filter by intervention status
+          schema:
+            type: string
+            enum: [active, timeout, resolved]
+            default: active
+      responses:
+        '200':
+          description: Intervention queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RPAInterventionTask'
+                  meta:
+                    type: object
+                    properties:
+                      active_count:
+                        type: integer
+                      timeout_count:
+                        type: integer
+                      avg_resolution_time_seconds:
+                        type: number
+                        format: float
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /rpa/resume/{tender_id}:
+    post:
+      tags: [RPA]
+      summary: Submit operator input to resume paused RPA task
+      description: |
+        Provides 2FA code or manual input to resume a paused RPA automation task.
+        Implements stateful pause design from 2fa-mitigation-strategy.md.
+        Operator input is stored in Redis with 180s TTL for RPA worker to retrieve.
+      operationId: resumeRPATask
+      parameters:
+        - name: tender_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: Tender/bid project ID of the paused task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - input_type
+                - input_value
+              properties:
+                input_type:
+                  type: string
+                  enum: [sms_code, captcha_solution, password, other]
+                  description: Type of manual input being provided
+                input_value:
+                  type: string
+                  maxLength: 500
+                  description: The actual input value (e.g., SMS code "123456")
+                operator_notes:
+                  type: string
+                  maxLength: 1000
+                  nullable: true
+                  description: Optional notes from operator about the intervention
+      responses:
+        '200':
+          description: Input accepted, RPA task will resume
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [success]
+                  tender_id:
+                    type: integer
+                    format: int64
+                  resume_timestamp:
+                    type: string
+                    format: date-time
+                  estimated_completion:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: No paused RPA task found for this tender_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '408':
+          description: RPA task has timed out (>180s since pause)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                    example: RPA_TIMEOUT
+                  message:
+                    type: string
+                    example: RPA task timeout exceeded (180s SLA)
+                  timeout_at:
+                    type: string
+                    format: date-time
+
   # ==================== AUDIT ====================
 
   /audit-log:
@@ -888,7 +1118,7 @@ components:
           format: uuid
         source_platform:
           type: string
-          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg]
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
         tender_title:
           type: string
         publishing_agency:
@@ -921,7 +1151,13 @@ components:
           maximum: 1.0
         status:
           type: string
-          enum: [active, inactive, converted]
+          enum: [active, inactive, converted, validation_failed]
+        validation_errors:
+          type: array
+          items:
+            type: string
+          nullable: true
+          description: Human-readable validation failure reasons when status=validation_failed
         created_at:
           type: string
           format: date-time
@@ -1377,6 +1613,233 @@ components:
         timestamp:
           type: string
           format: date-time
+
+    SubscriptionAnalytics:
+      type: object
+      description: Performance metrics and optimization recommendations for a subscription
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+        period:
+          type: string
+          enum: [7d, 30d, 90d]
+        analysis_timestamp:
+          type: string
+          format: date-time
+        match_rate:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 100.0
+          nullable: true
+          description: |
+            Percentage of opportunities matched in the period (FR-033).
+            Formula: (matches_in_period / opportunities_discovered_in_period) * 100%
+            NULL if opportunities_in_period < 10 (insufficient sample size).
+            Units: percentage (0.0-100.0)
+        match_metrics:
+          type: object
+          properties:
+            total_matches:
+              type: integer
+              description: Total opportunities matched in period
+            new_matches:
+              type: integer
+              description: New matches not seen before
+            conversion_count:
+              type: integer
+              description: Matches converted to bid projects
+            conversion_rate:
+              type: number
+              format: float
+              description: Conversion rate (0.0-1.0)
+        quality_metrics:
+          type: object
+          properties:
+            noise_ratio:
+              type: number
+              format: float
+              description: Ratio of low-relevance matches (0.0-1.0)
+            avg_match_score:
+              type: number
+              format: float
+              description: Average relevance score (0.0-1.0)
+            high_quality_matches:
+              type: integer
+              description: Matches with score >= 0.7
+        keyword_performance:
+          type: array
+          description: Top-performing keywords ranked by conversion
+          items:
+            type: object
+            properties:
+              keyword:
+                type: string
+              match_count:
+                type: integer
+              conversion_count:
+                type: integer
+              avg_match_score:
+                type: number
+                format: float
+        recommendations:
+          type: array
+          description: AI-generated optimization suggestions
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [add_keyword, remove_keyword, adjust_budget, add_region, remove_region]
+              suggestion:
+                type: string
+                description: Human-readable recommendation text
+              expected_impact:
+                type: string
+                enum: [high, medium, low]
+              confidence:
+                type: number
+                format: float
+                description: Confidence in recommendation (0.0-1.0)
+
+    PlatformHealthStatus:
+      type: object
+      description: Operational health metrics for an RPA platform
+      properties:
+        platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        status:
+          type: string
+          enum: [healthy, degraded, failing, unreachable]
+          description: |
+            healthy: success_rate >= 80%
+            degraded: success_rate 50-80%
+            failing: success_rate < 50%
+            unreachable: no successful connection in time_range
+        last_poll_timestamp:
+          type: string
+          format: date-time
+          nullable: true
+          description: Timestamp of last successful poll
+        next_scheduled_poll:
+          type: string
+          format: date-time
+          nullable: true
+          description: Estimated next poll time (APScheduler cron)
+        metrics:
+          type: object
+          properties:
+            poll_success_count:
+              type: integer
+              description: Successful polls in time_range
+            poll_failure_count:
+              type: integer
+              description: Failed polls in time_range
+            success_rate:
+              type: number
+              format: float
+              description: Success rate (0.0-1.0)
+            avg_response_time_ms:
+              type: number
+              format: float
+              nullable: true
+              description: Average response time in milliseconds
+            new_opportunities_count:
+              type: integer
+              description: New opportunities discovered in time_range
+        errors:
+          type: object
+          properties:
+            connection_failures:
+              type: integer
+              description: Network/timeout errors
+            authentication_failures:
+              type: integer
+              description: Login/session errors (2FA required)
+            parsing_failures:
+              type: integer
+              description: Data extraction errors
+            rate_limit_hits:
+              type: integer
+              description: Rate limit violations
+        alerts:
+          type: array
+          description: Active alerts for this platform
+          items:
+            type: object
+            properties:
+              severity:
+                type: string
+                enum: [warning, error, critical]
+              message:
+                type: string
+              triggered_at:
+                type: string
+                format: date-time
+
+    RPAInterventionTask:
+      type: object
+      description: RPA task paused for manual operator intervention (2FA, CAPTCHA, etc.)
+      properties:
+        tender_id:
+          type: integer
+          format: int64
+          description: Associated bid project ID
+        bid_project_title:
+          type: string
+          description: Human-readable project title for context
+        platform:
+          type: string
+          enum: [ccgp_central, shanghai_zfcg, guangdong_zfcg, beijing_ggzy]
+        step:
+          type: string
+          description: RPA step that triggered pause
+          example: sms_code_entry
+        input_type_required:
+          type: string
+          enum: [sms_code, captcha_solution, password, other]
+          description: Type of input operator needs to provide
+        paused_at:
+          type: string
+          format: date-time
+        timeout_at:
+          type: string
+          format: date-time
+          description: Absolute deadline for operator response (paused_at + 180s)
+        time_remaining_seconds:
+          type: integer
+          description: Seconds until timeout (calculated field)
+        submission_deadline:
+          type: string
+          format: date-time
+          nullable: true
+          description: Final bid submission deadline for priority calculation
+        priority_score:
+          type: number
+          format: float
+          description: |
+            Urgency score (0.0-1.0) calculated from:
+            - Time remaining until timeout (40%)
+            - Proximity to submission deadline (40%)
+            - Historical platform failure rate (20%)
+        status:
+          type: string
+          enum: [active, timeout, resolved]
+          description: |
+            active: Within 180s window, awaiting operator input
+            timeout: Exceeded 180s SLA, task failed
+            resolved: Operator provided input, task resumed
+        operator_instructions:
+          type: string
+          nullable: true
+          description: Context-specific guidance for the operator
+        screenshot_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Screenshot showing the blocked UI state
 
   responses:
     BadRequest:
