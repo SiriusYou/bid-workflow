@@ -7,12 +7,14 @@
 ## Prerequisites
 
 **Required**:
+
 - Python 3.10+ installed
 - PostgreSQL 14+ running locally or accessible via connection string
 - Redis 7+ running locally (default: localhost:6379)
 - Node.js 18+ and npm/yarn for frontend development
 
 **Recommended**:
+
 - Docker Desktop (for containerized PostgreSQL/Redis)
 - Postman or similar API testing tool
 - VS Code with Python and TypeScript extensions
@@ -35,7 +37,8 @@ psql -U <username> -d bid_workflow -c "\dt opportunity platform_poll_state rpa_i
 ```
 
 **Expected output**:
-```
+
+```text
  Schema |          Name              | Type  | Owner
 --------+----------------------------+-------+-------
  public | opportunity                | table | user
@@ -105,6 +108,20 @@ EMAIL_SMTP_PORT=465
 EMAIL_FROM=noreply@example.com
 EMAIL_PASSWORD=your_smtp_password
 
+# Calendar API Integration (T062-PROD: FR-032)
+# When disabled (default), calendar notifications fall back to email with .ics attachment
+CALENDAR_API_ENABLED=false
+CALENDAR_PLATFORM=dingtalk  # or "wechat_work"
+
+# DingTalk Calendar API (get from https://open.dingtalk.com)
+DINGTALK_APP_KEY=
+DINGTALK_APP_SECRET=
+
+# WeChat Work Calendar API (get from https://work.weixin.qq.com)
+WECHAT_CORP_ID=
+WECHAT_CORP_SECRET=
+WECHAT_AGENT_ID=
+
 # Feature Flags
 ENABLE_ML_RECOMMENDATIONS=false  # Set true when ML model ready
 ```
@@ -121,7 +138,8 @@ python -m services.aggregation.scheduler
 ```
 
 **Expected output**:
-```
+
+```text
 [2025-10-18 10:00:00] INFO: APScheduler started
 [2025-10-18 10:00:00] INFO: Scheduled job 'aggregate_all_platforms' (trigger: cron[minute='*/30'])
 [2025-10-18 10:00:00] INFO: Executing aggregate_all_platforms
@@ -155,7 +173,8 @@ celery -A tasks.celery_app worker --loglevel=info
 ```
 
 **Expected output**:
-```
+
+```text
 [tasks]
   . tasks.aggregation.aggregate_platform
   . tasks.matching.match_subscriptions
@@ -183,7 +202,7 @@ source venv/bin/activate
 uvicorn src.api.main:app --reload --port 8000
 ```
 
-**Access API docs**: http://localhost:8000/docs
+**Access API docs**: <http://localhost:8000/docs>
 
 **Test endpoints** (using Postman or curl):
 
@@ -233,9 +252,10 @@ npm run dev
 yarn dev
 ```
 
-**Access dashboard**: http://localhost:3000
+**Access dashboard**: <http://localhost:3000>
 
 **Key pages**:
+
 - `/opportunities` - Opportunity dashboard with keyword/region filters
 - `/subscriptions` - Subscription management interface
 - `/platforms` - Platform health monitoring dashboard
@@ -468,13 +488,15 @@ return {"match_rate": round(match_rate, 2)}
 
 1. **Platform Credentials**: Replace placeholder credentials in `.env` with real platform accounts
 2. **Notification Integration**: Configure DingTalk webhook and email SMTP settings
-3. **ML Model**: Train and deploy recommendation model for `match_score` scoring (FR-035)
-4. **Monitoring**: Set up Prometheus + Grafana dashboards for platform health metrics (FR-036)
-5. **RPA Intervention UI**: Build operator dashboard for intervention queue (FR-030)
+3. **Calendar API** (Optional): Set `CALENDAR_API_ENABLED=true` and configure DingTalk/WeChat Work
+   credentials to enable native calendar invites (falls back to email with .ics per FR-032)
+4. **ML Model**: Train and deploy recommendation model for `match_score` scoring (FR-035)
+5. **Monitoring**: Set up Prometheus + Grafana dashboards for platform health metrics (FR-036)
+6. **RPA Intervention UI**: Build operator dashboard for intervention queue (FR-030)
 
 ## Additional Resources
 
-- **API Documentation**: http://localhost:8000/docs (Swagger UI)
+- **API Documentation**: <http://localhost:8000/docs> (Swagger UI)
 - **Database Schema**: `docs/03-architecture/data-model/schema.sql`
 - **Platform Integration Guide**: `docs/03-architecture/integration/platforms.md`
 - **RPA Compliance Policy**: `docs/04-security-compliance/scraping_policy.md`

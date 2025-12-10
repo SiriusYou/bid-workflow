@@ -6,7 +6,7 @@
 
 ## Entity Relationship Diagram
 
-```
+```text
 ┌─────────────────────────────────┐
 │   platform_poll_state           │
 │─────────────────────────────────│
@@ -74,6 +74,7 @@
 **Purpose**: Represents a tender opportunity discovered from external platforms via aggregation.
 
 **Semantic Distinction** (per schema.sql comment lines 55-57):
+
 - `opportunity` = external tender discovered via aggregation (discovery domain)
 - `tender` = internal bid project after go/no-go decision (bid workflow domain)
 - Relationship: Opportunities can be converted to tenders (1:1 linkage via `converted_to_tender_id`)
@@ -102,6 +103,7 @@
 | `updated_at` | TIMESTAMP | NOT NULL, DEFAULT now() | Last update timestamp |
 
 **Indexes** (per schema.sql lines 81-86):
+
 ```sql
 CREATE INDEX idx_opportunity_source_platform ON opportunity(source_platform);
 CREATE INDEX idx_opportunity_publication_date ON opportunity(publication_date DESC);
@@ -112,6 +114,7 @@ CREATE INDEX idx_opportunity_fulltext ON opportunity USING gin(to_tsvector('simp
 ```
 
 **Constraints**:
+
 ```sql
 CONSTRAINT budget_min_lte_max CHECK (budget_min IS NULL OR budget_max IS NULL OR budget_min <= budget_max)
 ```
@@ -144,6 +147,7 @@ Expected volume of 200K-500K opportunities after 1 year based on 4-platform nati
 | `updated_at` | TIMESTAMP | NOT NULL, DEFAULT now() | Last update timestamp |
 
 **Indexes**:
+
 ```sql
 CREATE INDEX idx_subscription_user ON subscription(user_id) WHERE is_active = true;
 CREATE INDEX idx_subscription_keywords ON subscription USING gin(keywords);
@@ -151,6 +155,7 @@ CREATE INDEX idx_subscription_match_count ON subscription(match_count_7d DESC) W
 ```
 
 **Business Rules**:
+
 - User can create max 100 active subscriptions (UI enforcement)
 - Keywords array must contain 1-10 terms (validation)
 - Match rate calculation: `matches_7d / opportunities_discovered_7d * 100%` (FR-033)
@@ -183,6 +188,7 @@ CREATE INDEX idx_subscription_match_count ON subscription(match_count_7d DESC) W
 | `updated_at` | TIMESTAMP | NOT NULL, DEFAULT now() | Last update timestamp |
 
 **Indexes**:
+
 ```sql
 CREATE UNIQUE INDEX idx_platform_poll_state_platform ON platform_poll_state(platform);
 CREATE INDEX idx_platform_poll_state_status ON platform_poll_state(last_poll_status, updated_at DESC);
@@ -190,6 +196,7 @@ CREATE INDEX idx_platform_poll_state_health ON platform_poll_state(health_status
 ```
 
 **Constraints**:
+
 ```sql
 CONSTRAINT last_successful_before_attempt CHECK (
   last_successful_poll_timestamp IS NULL OR
@@ -199,6 +206,7 @@ CONSTRAINT last_successful_before_attempt CHECK (
 ```
 
 **Bootstrap Initialization** (per schema.sql lines 194-200):
+
 ```sql
 INSERT INTO platform_poll_state (platform)
 VALUES ('ccgp_central'), ('shanghai_zfcg'), ('guangdong_zfcg'), ('beijing_ggzy')
@@ -206,12 +214,14 @@ ON CONFLICT (platform) DO NOTHING;
 ```
 
 **State Transitions**:
+
 1. **Initial state**: `last_new_opportunity_timestamp = NULL` → triggers full scan
 2. **After first poll**: `last_new_opportunity_timestamp = max(publication_date)` → enables delta queries
 3. **Automatic reset** (FR-037): After 3 consecutive failures → `last_new_opportunity_timestamp = NULL` → full scan recovery
 4. **Manual reset**: Admin dashboard override → `last_new_opportunity_timestamp = NULL`
 
 **Health Status Calculation** (FR-029):
+
 ```python
 def calculate_health_status(response_time_ms, success_rate, html_status):
     time_status = 'healthy' if response_time_ms < 3000 else 'degraded' if response_time_ms < 10000 else 'failing'
@@ -243,7 +253,7 @@ def calculate_health_status(response_time_ms, success_rate, html_status):
 | `priority_score` | REAL | NOT NULL, CHECK (0.0-1.0) | Computed urgency score (FR-030 formula) |
 | `status` | TEXT | NOT NULL, DEFAULT 'active', CHECK IN ('active', 'timeout', 'resolved') | Queue status |
 | `operator_instructions` | TEXT | NULLABLE | Human-readable guidance for operator |
-| `screenshot_path` | TEXT | NULLABLE | Path to RPA screenshot (debugging/context) |
+| `screenshot_path` | TEXT | NULLABLE | Path to RPA screenshot (debugging/context). **Retention**: 7-day S3 lifecycle policy, 100MB/platform/day quota. Auto-cleanup via S3 expiration rules. |
 | `redis_key` | TEXT | NULLABLE | Corresponding Redis key `rpa_pause:{tender_id}` for cross-reference |
 | `resolved_at` | TIMESTAMP | NULLABLE | Resolution timestamp |
 | `resolved_by_user_id` | UUID | NULLABLE, FK to users(id) | Operator who resolved intervention |
@@ -252,6 +262,7 @@ def calculate_health_status(response_time_ms, success_rate, html_status):
 | `created_at` | TIMESTAMP | NOT NULL, DEFAULT now() | Record creation timestamp |
 
 **Indexes**:
+
 ```sql
 CREATE INDEX idx_rpa_intervention_tender ON rpa_intervention_queue(tender_id);
 CREATE INDEX idx_rpa_intervention_platform ON rpa_intervention_queue(platform);
@@ -261,6 +272,7 @@ CREATE INDEX idx_rpa_intervention_priority ON rpa_intervention_queue(priority_sc
 ```
 
 **Constraints**:
+
 ```sql
 CONSTRAINT timeout_exactly_180s CHECK (timeout_at = paused_at + INTERVAL '180 seconds')
 CONSTRAINT resolved_requires_timestamps CHECK (
@@ -270,6 +282,7 @@ CONSTRAINT resolved_requires_timestamps CHECK (
 ```
 
 **Priority Score Calculation** (FR-030):
+
 ```python
 import math
 
@@ -299,6 +312,7 @@ def calculate_priority_score(
 ```
 
 **Automatic Cleanup** (per schema.sql lines 166-174):
+
 ```sql
 -- Scheduled daily to hard delete resolved/timeout interventions older than 30 days
 CREATE OR REPLACE FUNCTION cleanup_old_rpa_interventions() RETURNS void AS $$
@@ -328,6 +342,7 @@ $$ LANGUAGE plpgsql;
 | `notification_status` | TEXT | NOT NULL, DEFAULT 'pending', CHECK IN ('pending', 'sent', 'failed') | Delivery status |
 
 **Indexes**:
+
 ```sql
 CREATE INDEX idx_subscription_match_subscription ON subscription_match(subscription_id, matched_at DESC);
 CREATE INDEX idx_subscription_match_opportunity ON subscription_match(opportunity_id);
@@ -335,6 +350,7 @@ CREATE INDEX idx_subscription_match_pending ON subscription_match(notification_s
 ```
 
 **Unique Constraint**:
+
 ```sql
 CREATE UNIQUE INDEX idx_subscription_match_unique ON subscription_match(subscription_id, opportunity_id);
 ```
@@ -359,16 +375,19 @@ CREATE UNIQUE INDEX idx_subscription_match_unique ON subscription_match(subscrip
 | `opportunities_discovered` | INTEGER | NOT NULL, DEFAULT 0 | Opportunities found in this poll |
 
 **Indexes**:
+
 ```sql
 CREATE INDEX idx_platform_metrics_platform ON platform_health_metrics(platform, collected_at DESC);
 CREATE INDEX idx_platform_metrics_health ON platform_health_metrics(health_status, collected_at DESC);
 ```
 
 **Retention Policy**:
+
 - **Detailed metrics**: 90 days retention (per FR-036)
 - **Daily aggregates**: 2 years retention (min/max/avg per day)
 
 **Aggregation Query** (daily rollup):
+
 ```sql
 -- Scheduled daily to aggregate detailed metrics
 INSERT INTO platform_health_metrics_daily (platform, date, response_time_min, response_time_max, response_time_avg, ...)
@@ -394,6 +413,7 @@ GROUP BY platform, DATE(collected_at);
 **Time-Series Tables**: 2 (platform_health_metrics, platform_health_metrics_daily)
 
 **Total Expected Growth**:
+
 - **opportunity**: 200K-500K rows/year → partition at 500K threshold
 - **subscription**: 5K-10K rows (50-100 subscriptions × 100 users)
 - **platform_poll_state**: 4 rows (static per platform)
@@ -403,6 +423,7 @@ GROUP BY platform, DATE(collected_at);
 - **platform_health_metrics_daily**: 1.5K rows/year (4 platforms × 365 days) → 2-year retention
 
 **Total Storage Estimate** (year 1):
+
 - opportunity: ~500K rows × 2KB/row = ~1GB
 - subscription_match: ~100K rows × 256B/row = ~25MB
 - platform_health_metrics: ~35K rows × 512B/row = ~18MB

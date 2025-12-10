@@ -20,6 +20,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 **Target Platform**: Linux server (Docker/Kubernetes), Web browsers (Chrome/Firefox/Safari for React dashboard)
 **Project Type**: Web application (backend + frontend)
 **Performance Goals**:
+
 - Aggregation: 30-minute polling intervals across 4 platforms, <10s per platform response time (healthy threshold per FR-029)
 - API endpoints: <200ms p95 response time (per constitution IV)
 - Full-text search: <1s for keyword queries with pagination
@@ -27,6 +28,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - ML scoring: <500ms per opportunity evaluation (Celery async)
 
 **Constraints**:
+
 - Platform compliance: Respect rate limits, never bypass security (per `scraping_policy.md`)
 - SLA adherence: 24h screening SLA (per `sla_raci.md`)
 - RPA timeout: 180-second hard limit for manual intervention (per FR-030)
@@ -34,6 +36,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - Data retention: 90 days detailed platform metrics, 2 years daily aggregates (per FR-036)
 
 **Scale/Scope**:
+
 - Opportunities: 200K-500K after 1 year (per FR-005 clarification)
 - Subscriptions: 50-100 active subscriptions per user, 100 concurrent users (per constitution IV)
 - Platforms: 4 baseline (CCGP, Shanghai/Guangdong/Beijing ZFCG), extensible architecture for future additions
@@ -45,6 +48,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
 ### I. Test-First Development ✅ COMPLIANT
+
 - **Contract Tests Required**: Platform integration interfaces (4 platforms), API endpoints (subscription CRUD, opportunity search)
 - **Integration Tests Required**: Aggregation workflow, subscription matching, notification delivery, RPA intervention queue
 - **Unit Tests Required**: Deduplication logic, validation rules, priority scoring formula (FR-030), match rate calculation (FR-033), anomaly detection (FR-034)
@@ -53,6 +57,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **Coverage Target**: ≥80% for business logic, 100% for priority scoring and validation paths
 
 ### II. Code Quality Standards ✅ COMPLIANT
+
 - **Single Responsibility**: Separate services for aggregation, subscription management, notification delivery
 - **Boring Solutions**: APScheduler for cron (not complex orchestration), PostgreSQL GIN indexes (not custom search engine)
 - **Clear Intent**: Explicit state machine for platform_poll_state, documented exponential priority formula
@@ -60,6 +65,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **No Premature Optimization**: Start with single-table opportunity storage, partition only when measured need arises
 
 ### III. User Experience Consistency ✅ COMPLIANT
+
 - **Dashboard First**: Opportunity tracking via Ant Design table with keyword/region filters
 - **SLA Visibility**: 24h screening SLA countdown displayed per opportunity
 - **Unified Patterns**: Warning badge for validation failures (FR-031), INFO/WARNING/CRITICAL severity tiers (FR-034)
@@ -67,6 +73,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **Notification Consistency**: DingTalk/Email templates with calendar .ics fallback (FR-032)
 
 ### IV. Performance & SLA Compliance ✅ COMPLIANT
+
 - **API Response Times**: <200ms p95 target aligned with constitution
 - **Background Jobs**: Celery for async ML scoring (<500ms per opportunity), notification delivery
 - **Scalability**: 200K-500K opportunity target with partition planning, 1000 opp/min processing during bursts
@@ -75,6 +82,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **SLA Tracking**: 24h screening SLA with escalation at 90% threshold
 
 ### V. Security & Compliance First ✅ COMPLIANT
+
 - **RBAC Enforcement**: Project-level access for subscription management (BidManager role required)
 - **Audit Logging**: All aggregation runs, subscription CRUD, RPA interventions logged with actor/action/timestamp
 - **Platform Compliance**: Never bypass security controls (per `scraping_policy.md`), encrypted RPA session storage
@@ -83,6 +91,7 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **Secrets Management**: Platform credentials via environment variables or Vault integration
 
 ### VI. Observability & Audit Trails ✅ COMPLIANT
+
 - **Structured Logging**: JSON logs with correlation IDs for aggregation runs, platform health status transitions
 - **Metrics Collection**: Platform health metrics every 60 minutes (FR-036), 90-day detailed + 2-year aggregate retention
 - **Error Tracking**: Platform failures logged with last_poll_error, automatic reset after 3 consecutive failures (FR-037)
@@ -93,9 +102,11 @@ Implement opportunity aggregation & subscription system to automate discovery an
 - **Compliance Reports**: Audit logs exportable for aggregation compliance reviews
 
 ### Service Boundary Compliance ✅ COMPLIANT
+
 This feature belongs to **Service 1: Opportunity Management** (Aggregation, deduplication, subscriptions)
 
 **Cross-Service Integration Points**:
+
 - **Service 7 (Notification Center)**: DingTalk/Email/Calendar notifications for subscription matches
 - **Service 5 (Submission & Receipt)**: RPA intervention queue consumed by submission workflows
 - **Service 6 (Compliance & Audit)**: Audit logging integration for all operations
@@ -106,7 +117,7 @@ This feature belongs to **Service 1: Opportunity Management** (Aggregation, dedu
 
 ### Documentation (this feature)
 
-```
+```text
 specs/[###-feature]/
 ├── plan.md              # This file (/speckit.plan command output)
 ├── research.md          # Phase 0 output (/speckit.plan command)
@@ -118,7 +129,7 @@ specs/[###-feature]/
 
 ### Source Code (repository root)
 
-```
+```text
 backend/
 ├── src/
 │   ├── models/
@@ -207,9 +218,11 @@ frontend/
 ### Artifacts Generated
 
 ✅ **Phase 0: Research**
+
 - `research.md` - 6 key architectural decisions documented with trade-off analysis
 
 ✅ **Phase 1: Design & Contracts**
+
 - `data-model.md` - 7 entities with full schema definitions and ERD
 - `contracts/opportunities-api.yaml` - OpenAPI 3.1 spec for opportunity endpoints
 - `contracts/subscriptions-api.yaml` - OpenAPI 3.1 spec for subscription management
@@ -230,6 +243,7 @@ All 6 core principles remain compliant after design phase:
 ### Implementation Readiness
 
 **Ready for /speckit.tasks**:
+
 - 37 functional requirements (FR-001 through FR-037) fully specified
 - 6 user stories with acceptance criteria
 - 10 clarification Q&A pairs integrated
@@ -238,6 +252,7 @@ All 6 core principles remain compliant after design phase:
 - Testing strategy with 4 test categories defined
 
 **Estimated Implementation Effort** (per plan structure):
+
 - Phase 1 (Core Aggregation): 5-7 days
 - Phase 2 (Subscription Matching): 3-4 days
 - Phase 3 (Platform Health Monitoring): 4-5 days
